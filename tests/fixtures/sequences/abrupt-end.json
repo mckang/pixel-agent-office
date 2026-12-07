@@ -1,0 +1,30 @@
+{
+  "description": "Hooks installed mid-session (no SessionStart); the terminal is closed without SessionEnd, so the session goes stale and is removed.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-abrupt",
+        "cwd": "/Users/dev/work/notes",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Edit",
+        "tool_input": {
+          "file_path": "/Users/dev/work/notes/todo.md",
+          "old_string": "x",
+          "new_string": "y"
+        },
+        "tool_use_id": "toolu_edit"
+      }
+    },
+    { "checkpoint": "joined-mid-session" },
+    { "at": 1799999, "tick": true },
+    { "checkpoint": "almost-stale" },
+    { "at": 1800000, "tick": true },
+    { "checkpoint": "stale" },
+    { "at": 7199999, "tick": true },
+    { "checkpoint": "almost-removed" },
+    { "at": 7200000, "tick": true },
+    { "checkpoint": "removed" }
+  ]
+}

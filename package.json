@@ -1,0 +1,75 @@
+{
+  "name": "pixel-office",
+  "productName": "Pixel Office",
+  "version": "0.4.1",
+  "description": "A pixel-art office that visualizes Claude Code sessions on this machine",
+  "keywords": [
+    "claude-code",
+    "electron",
+    "pixel-art",
+    "macos",
+    "desktop",
+    "hooks",
+    "visualization"
+  ],
+  "author": "Thomas Kang",
+  "license": "MIT",
+  "homepage": "https://github.com/mckang/pixel-agent-office#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mckang/pixel-agent-office.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mckang/pixel-agent-office/issues"
+  },
+  "private": true,
+  "type": "module",
+  "main": "./out/main/index.js",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "postinstall": "install-electron",
+    "dev": "electron-vite dev",
+    "start": "electron-vite preview",
+    "build": "npm run typecheck && electron-vite build",
+    "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
+    "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
+    "typecheck:test": "tsc --noEmit -p tsconfig.test.json --composite false",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web && npm run typecheck:test",
+    "lint": "eslint --cache .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "npm run build && playwright test",
+    "test:e2e:fast": "npm run build && playwright test --project=parallel",
+    "package": "npm run build && electron-builder --mac",
+    "test:package": "npm run package && playwright test -c playwright.package.config.ts"
+  },
+  "devDependencies": {
+    "@electron-toolkit/eslint-config-prettier": "^3.0.1",
+    "@electron-toolkit/eslint-config-ts": "^4.0.0",
+    "@electron-toolkit/tsconfig": "^2.0.0",
+    "@electron/asar": "^3.4.1",
+    "@electron/fuses": "^1.8.0",
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "eslint": "^9.39.5",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "prettier": "^3.10.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,475 @@
+// Speech bubbles (office-renderer US-005, ADR-003 §1/§2, design §3 `bubbles.ts`). Pure: no DOM.
+// A busy character shows `<tool> <target>` above its head; a character blocked on a tool
+// approval shows `? approve <tool>`; an idle one shows nothing. The target is already minimised
+// and sanitized by ingest (no command arguments, URL paths, search patterns); the text is
+// sanitized again here before it can reach `fillText` (the overlay never uses DOM/HTML).
+// `layoutBubbles` places them in device pixels: above the head (following walkers), shifted up
+// or sideways to avoid other bubbles and the nameplates, clamped inside the overlay; approval
+// bubbles go first and are always shown, others are dropped when there is no free spot.
+// glanceability US-008: other characters' heads (and a waiting character's `!` marker) are soft
+// obstacles — a spot covering one is used only when no clear spot exists; `hideTargets` shows
+// the tool name only.
+import type { AgentState, SessionState } from '../../shared/types'
+import { currentActivityOf, isHandRaised } from './actions'
+import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
+import { MARKER_BUBBLE_LIFT } from './cues'
+import type { OverlayView } from './render/overlay'
+import { sanitizeLabel, truncateToWidth } from './text'
+
+/** `tool`: what the agent runs now. `approval`: it waits for the user to approve a tool. */
+export type BubbleKind = 'tool' | 'approval'
+
+export interface BubbleContent {
+  kind: BubbleKind
+  /** Sanitized, not yet truncated (that depends on the overlay's scale). */
+  text: string
+  /**
+   * The tool label alone (possibly empty), present only when `text` also carries a target: what
+   * the bubble says while targets are hidden (US-008).
+   */
+  tool?: string
+}
+
+/** The character fields bubble text depends on. */
+export interface BubbleSubject {
+  agentId: string
+  isMain: boolean
+  /** False while the character walks out (removed from the snapshot): no bubble. */
+  present: boolean
+}
+
+export const APPROVAL_PREFIX = '? approve'
+
+/** Combining marks kept after one base character (as main's `sanitizeDisplay`: no "Zalgo"). */
+const MAX_MARKS = 2
+const MARK = /\p{M}/u
+
+/** `sanitizeLabel` (controls, format, bidi, fillers removed; line breaks → space) + mark cap. */
+export function cleanBubbleText(text: unknown): string {
+  let out = ''
+  let marks = 0
+  for (const ch of sanitizeLabel(text)) {
+    if (MARK.test(ch)) {
+      if (marks >= MAX_MARKS) continue
+      marks++
+    } else {
+      marks = 0
+    }
+    out += ch
+  }
+  return out.trim()
+}
+
+/**
+ * Display name of a tool: MCP tools (`mcp__<server>__<tool>`) read `server:tool`, everything
+ * else is the (sanitized) name as sent.
+ */
+export function toolLabel(tool: unknown): string {
+  if (typeof tool !== 'string') return ''
+  if (tool.startsWith('mcp__')) {
+    const rest = tool.slice('mcp__'.length)
+    const split = rest.indexOf('__')
+    if (split > 0 && split < rest.length - 2) {
+      const server = cleanBubbleText(rest.slice(0, split))
+      const name = cleanBubbleText(rest.slice(split + 2))
+      if (server && name) return `${server}:${name}`
+    }
+    const short = cleanBubbleText(rest.replace(/^_+|_+$/g, ''))
+    if (short) return short
+  }
+  return cleanBubbleText(tool)
+}
+
+/** The tool an approval wait is tied to for this agent (the newest scoped call), if any. */
+function approvalTool(session: SessionState | undefined, agentId: string): string {
+  const tools = session?.approval?.tools
+  if (!Array.isArray(tools)) return ''
+  for (let i = tools.length - 1; i >= 0; i--) {
+    const ref = tools[i] as unknown
+    if (typeof ref !== 'object' || ref === null) continue
+    const { agentId: owner, tool } = ref as { agentId?: unknown; tool?: unknown }
+    if (owner !== agentId) continue
+    const label = toolLabel(tool)
+    if (label) return label
+  }
+  return ''
+}
+
+/**
+ * What the character's bubble says: `? approve <tool>` (or `? approve`) while an approval
+ * blocks it, `<tool> <target>` while its agent runs a tool, nothing when idle or walking out.
+ */
+export function bubbleText(
+  character: BubbleSubject,
+  agent: AgentState | undefined,
+  session: SessionState | undefined
+): BubbleContent | undefined {
+  if (!character.present) return undefined
+  if (isHandRaised(session, character.agentId, character.isMain)) {
+    const tool = approvalTool(session, character.agentId)
+    return { kind: 'approval', text: tool ? `${APPROVAL_PREFIX} ${tool}` : APPROVAL_PREFIX }
+  }
+  const activity = currentActivityOf(agent)
+  if (!activity) return undefined
+  const tool = toolLabel(activity.tool)
+  const target = cleanBubbleText(activity.target)
+  const text = [tool, target].filter(Boolean).join(' ')
+  if (!text) return undefined
+  return target ? { kind: 'tool', text, tool } : { kind: 'tool', text }
+}
+
+/**
+ * The text a bubble shows: everything, or with `hideTargets` the tool name only (an approval
+ * never carries a target). Empty: no bubble (a target without a tool name is never shown).
+ */
+export function shownBubbleText(bubble: BubbleContent, hideTargets: boolean): string {
+  if (!hideTargets || bubble.kind === 'approval') return bubble.text
+  return bubble.tool ?? bubble.text
+}
+
+export interface BubbleOptions {
+  /** US-008 privacy toggle: tool bubbles show the tool name only. */
+  hideTargets?: boolean
+}
+
+/** One bubble to place: a character with something to say, at its current world position. */
+export interface BubbleRequest {
+  key: string
+  kind: BubbleKind
+  text: string
+  /** World px of the character (tile top-left plus offset, as drawn). */
+  x: number
+  y: number
+  pose: Pose
+  isMain: boolean
+  /**
+   * World px the tip moves up from the head: a character with an approval marker (glanceability
+   * US-001) gets its bubble above the marker, so the marker is never covered. 0 / absent: head.
+   */
+  lift?: number
+}
+
+/** Characters with a bubble, in key order (stable across frames). */
+export function bubbleRequests(
+  characters: Iterable<{
+    key: string
+    x: number
+    y: number
+    pose: Pose
+    isMain: boolean
+    bubble?: BubbleContent
+    /** `waiting`: the character shows the approval marker (bubble goes above it). */
+    attention?: string | null
+  }>,
+  options: BubbleOptions = {}
+): BubbleRequest[] {
+  const hideTargets = options.hideTargets === true
+  const out: BubbleRequest[] = []
+  for (const c of characters) {
+    if (!c.bubble) continue
+    const text = shownBubbleText(c.bubble, hideTargets)
+    if (!text) continue
+    out.push({
+      key: c.key,
+      kind: c.bubble.kind,
+      text,
+      x: c.x,
+      y: c.y,
+      pose: c.pose,
+      isMain: c.isMain,
+      ...(c.attention === 'waiting' && { lift: MARKER_BUBBLE_LIFT })
+    })
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}
+
+/**
+ * Changes whenever any bubble's text, kind or anchor changes, or a head obstacle appears, moves
+ * or goes (the overlay redraws only then).
+ */
+export function bubbleSignature(
+  requests: readonly BubbleRequest[],
+  heads: readonly HeadObstacle[] = []
+): string {
+  const bubbles = requests
+    .map(
+      (r) => `${r.key}\u0000${r.kind}\u0000${r.x},${r.y},${r.pose},${r.lift ?? 0}\u0000${r.text}`
+    )
+    .join('\u0001')
+  if (heads.length === 0) return bubbles
+  return `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}`).join('\u0001')}`
+}
+
+export interface Box {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+
+/**
+ * A character's head in world px (US-008, ADR-004 §8, m21): a soft obstacle for the other
+ * characters' bubbles. Includes the raised hand of a blocked character and, while it waits for
+ * an approval, its `!` marker in both pulse frames (US-001 QA F2).
+ */
+export interface HeadObstacle extends Box {
+  /** Character key: a bubble never avoids its own head. */
+  key: string
+}
+
+/**
+ * Head rows / columns of the 16 × 24 frame: the hair outline starts on row 4 (standing; row 5
+ * seated) and the chin ends by row 12; the face spans columns 3–12. A raised arm uses columns
+ * 12–15 from row 0.
+ */
+const HEAD_TOP_ROW = 4
+const HEAD_END_ROW = 13
+const HEAD_LEFT_COL = 3
+const HEAD_END_COL = 13
+const RAISED_HAND_END_COL = CHARACTER_WIDTH
+
+/**
+ * Head obstacles of the characters standing still (seated, or standing at the rack / shelf).
+ * Walkers are left out: they pass under bubbles in a moment, and avoiding them would make every
+ * bubble they pass hop away and back. Stable across sprite frames (the marker box covers both
+ * pulse frames), so it changes only when a character arrives, leaves or its cue changes.
+ */
+export function headObstacles(
+  characters: Iterable<{
+    key: string
+    x: number
+    y: number
+    pose: Pose
+    state: string
+    present: boolean
+    raisedHand: boolean
+    attention?: string | null
+  }>
+): HeadObstacle[] {
+  const out: HeadObstacle[] = []
+  for (const c of characters) {
+    if (!c.present || (c.state !== 'seated' && c.state !== 'atPlace')) continue
+    const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
+    const top = c.attention === 'waiting' ? 1 - MARKER_BUBBLE_LIFT : c.raisedHand ? 0 : HEAD_TOP_ROW
+    const right = c.raisedHand ? RAISED_HAND_END_COL : HEAD_END_COL
+    out.push({
+      key: c.key,
+      x: c.x + offset.x + HEAD_LEFT_COL,
+      y: c.y + offset.y + top,
+      w: right - HEAD_LEFT_COL,
+      h: HEAD_END_ROW - top
+    })
+  }
+  return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+}
+
+export interface Bubble extends Box {
+  key: string
+  kind: BubbleKind
+  /** Truncated text (never exposed through the E2E scene summary). */
+  text: string
+  /** Text origin (left, middle baseline), device px. */
+  textX: number
+  textY: number
+  /**
+   * Device px of the point the tail points at (top of the character's frame, or of its approval
+   * marker).
+   */
+  tipX: number
+  tipY: number
+  /** Device px x where the tail leaves the box bottom. */
+  tailX: number
+  /** Tail height under the box (0 when the box had to be clamped over the head). */
+  tail: number
+  /** Candidate position used (kept next frame when still free, so bubbles don't hop). */
+  slot: number
+}
+
+/** A bubble's geometry and kind without its text (for the E2E scene summary). */
+export function withoutText(bubble: Bubble): Omit<Bubble, 'text'> {
+  const copy: Partial<Bubble> = { ...bubble }
+  delete copy.text
+  return copy as Omit<Bubble, 'text'>
+}
+
+/** Widest bubble in world px (about 4–5 desks), text included. */
+export const BUBBLE_MAX_WORLD_WIDTH = 80
+
+/**
+ * Approval bubbles may grow past `BUBBLE_MAX_WORLD_WIDTH` so the tool still reads at scale 1
+ * (US-005 QA m19): room for `? approve ` plus this many (wide) characters of the tool name. Only
+ * the tool part is truncated; the prefix always stays whole.
+ */
+export const APPROVAL_TOOL_CHARS = 12
+
+/** Bubble font size in device px: a little smaller than nameplates, legible at scale 1. */
+export function bubbleFontSize(view: Pick<OverlayView, 'scale' | 'dpr'>): number {
+  return Math.max(Math.round(10 * view.dpr), Math.round(5 * view.scale))
+}
+
+/** Lifts (straight above the head, then one or two bubble heights higher) tried in order. */
+const LIFTS = 3
+/** Candidate positions per bubble: each lift × (centred, extending right, extending left). */
+export const BUBBLE_SLOTS = LIFTS * 3
+
+/** `? approve <tool>` within `maxWidth`: the tool is truncated first, the prefix kept whole. */
+function approvalBubbleText(
+  text: string,
+  maxWidth: number,
+  measure: (text: string) => number
+): string {
+  const lead = `${APPROVAL_PREFIX} `
+  if (!text.startsWith(lead) || measure(text) <= maxWidth) {
+    return truncateToWidth(text, maxWidth, measure)
+  }
+  const tool = truncateToWidth(text.slice(lead.length), maxWidth - measure(lead), measure)
+  const out = tool ? lead + tool : APPROVAL_PREFIX
+  // Proportional fallback fonts may not add up exactly: never exceed the cap.
+  return measure(out) <= maxWidth ? out : truncateToWidth(text, maxWidth, measure)
+}
+
+const overlaps = (a: Box, b: Box, margin: number): boolean =>
+  a.x < b.x + b.w + margin &&
+  b.x < a.x + a.w + margin &&
+  a.y < b.y + b.h + margin &&
+  b.y < a.y + a.h + margin
+
+const overlapArea = (a: Box, b: Box): number =>
+  Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
+  Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.max(min, Math.min(max, value))
+
+/**
+ * Bubble boxes in device px for `view`. `obstacles` (nameplates, "+N") are avoided like other
+ * bubbles; `previous` maps keys drawn last time to their slot (those keep priority and their
+ * spot). Order of placement: approval bubbles, then bubbles shown last time, then main agents,
+ * then by key. A non-approval bubble with no free spot is dropped; an approval bubble always
+ * shows (at its least-covered candidate). At most one bubble per character.
+ * `heads` (world px, US-008) are soft: among the free spots, one covering no other character's
+ * head is taken whenever there is one (the previous spot first); otherwise the free spot
+ * covering the least head area. They never cause a bubble to be dropped.
+ */
+export function layoutBubbles(
+  requests: readonly BubbleRequest[],
+  obstacles: readonly Box[],
+  view: OverlayView,
+  measure: (text: string) => number,
+  previous: ReadonlyMap<string, number> = new Map(),
+  heads: readonly HeadObstacle[] = []
+): Bubble[] {
+  const size = bubbleFontSize(view)
+  const padX = Math.max(2, Math.round(size * 0.4))
+  const h = Math.round(size * 1.35)
+  const tail = Math.max(2, Math.round(size * 0.35))
+  const gap = Math.max(1, Math.round(view.dpr))
+  const originX = Math.round(view.left * view.dpr)
+  const originY = Math.round(view.top * view.dpr)
+  const maxText = Math.max(0, BUBBLE_MAX_WORLD_WIDTH * view.scale - 2 * padX)
+  const approvalMaxText = Math.min(
+    Math.max(0, view.width - 2 * padX),
+    Math.max(maxText, measure(`${APPROVAL_PREFIX} ${'M'.repeat(APPROVAL_TOOL_CHARS)}`))
+  )
+
+  const rank = (r: BubbleRequest): number =>
+    (r.kind === 'approval' ? 0 : 4) + (previous.has(r.key) ? 0 : 2) + (r.isMain ? 0 : 1)
+  const order = [...new Map(requests.map((r) => [r.key, r])).values()].sort(
+    (a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  )
+
+  const softBoxes = heads.map((head) => {
+    const x = Math.round(originX + head.x * view.scale)
+    const y = Math.round(originY + head.y * view.scale)
+    return {
+      key: head.key,
+      x,
+      y,
+      w: Math.round(originX + (head.x + head.w) * view.scale) - x,
+      h: Math.round(originY + (head.y + head.h) * view.scale) - y
+    }
+  })
+
+  const placed: Bubble[] = []
+  for (const request of order) {
+    const text =
+      request.kind === 'approval'
+        ? approvalBubbleText(request.text, approvalMaxText, measure)
+        : truncateToWidth(request.text, maxText, measure)
+    if (!text) continue
+    const w = Math.ceil(measure(text)) + 2 * padX
+    const offset = POSE_OFFSET[request.pose] ?? { x: 0, y: 0 }
+    const tipX = Math.round(originX + (request.x + offset.x + CHARACTER_WIDTH / 2) * view.scale)
+    const lift = Number.isFinite(request.lift) ? Math.max(0, request.lift!) : 0
+    const tipY = Math.round(originY + (request.y + offset.y + 1 - lift) * view.scale)
+    const inset = Math.min(Math.round(w / 2), tail + padX)
+
+    const candidates: Box[] = []
+    for (let lift = 0; lift < LIFTS; lift++) {
+      const bottom = tipY - tail - lift * (h + gap)
+      for (const left of [tipX - Math.round(w / 2), tipX - inset, tipX - w + inset]) {
+        candidates.push({
+          x: clamp(left, 0, Math.max(0, view.width - w)),
+          y: clamp(bottom - h, 0, Math.max(0, view.height - h)),
+          w,
+          h
+        })
+      }
+    }
+    const blockers = [...obstacles, ...placed]
+    const others = softBoxes.filter((head) => head.key !== request.key)
+    const free = (box: Box): boolean => blockers.every((b) => !overlaps(box, b, gap))
+    const headCover = (box: Box): number =>
+      others.reduce((sum, head) => sum + overlapArea(box, head), 0)
+    const before = previous.get(request.key)
+    // The previous spot first (no hopping), then the candidates in order.
+    const tryOrder = candidates.map((_, i) => i)
+    if (before !== undefined && candidates[before]) tryOrder.unshift(before)
+    let slot = -1
+    let best = Infinity
+    for (const i of tryOrder) {
+      if (!free(candidates[i])) continue
+      const covered = headCover(candidates[i])
+      if (covered < best) {
+        best = covered
+        slot = i
+        if (covered === 0) break
+      }
+    }
+    if (slot < 0) {
+      if (request.kind !== 'approval') continue
+      let bestHard = Infinity
+      candidates.forEach((box, i) => {
+        const covered = blockers.reduce((sum, b) => sum + overlapArea(box, b), 0)
+        const soft = headCover(box)
+        if (covered < bestHard || (covered === bestHard && soft < best)) {
+          bestHard = covered
+          best = soft
+          slot = i
+        }
+      })
+    }
+    const box = candidates[slot]
+    const bottom = box.y + box.h
+    const tailHeight = tipY - bottom >= tail ? tail : 0
+    placed.push({
+      key: request.key,
+      kind: request.kind,
+      text,
+      ...box,
+      textX: box.x + padX,
+      textY: box.y + box.h / 2,
+      tipX,
+      tipY,
+      tailX: clamp(tipX, box.x + tail + 1, box.x + box.w - tail - 1),
+      tail: tailHeight,
+      slot
+    })
+  }
+  // Draw order: approval bubbles last (on top if one had to overlap), else by key.
+  return placed.sort(
+    (a, b) =>
+      (a.kind === 'approval' ? 1 : 0) - (b.kind === 'approval' ? 1 : 0) ||
+      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+  )
+}

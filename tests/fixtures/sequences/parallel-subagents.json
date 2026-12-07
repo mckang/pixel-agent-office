@@ -1,0 +1,173 @@
+{
+  "description": "The main agent runs two subagents in parallel; each uses a tool, finishes, and disappears after the grace period.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    {
+      "at": 1000,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT review and explore"
+      }
+    },
+    {
+      "at": 2000,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Task",
+        "tool_input": { "subagent_type": "Explore", "prompt": "SECRET-PROMPT" },
+        "tool_use_id": "toolu_task_explore"
+      }
+    },
+    {
+      "at": 2010,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "agent-explore-1",
+        "agent_type": "Explore"
+      }
+    },
+    {
+      "at": 2020,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "agent-review-2",
+        "agent_type": "code-reviewer"
+      }
+    },
+    {
+      "at": 2500,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "agent-explore-1",
+        "agent_type": "Explore",
+        "tool_name": "Grep",
+        "tool_input": { "pattern": "checkoutTotal", "path": "/Users/dev/work/web-shop/src" },
+        "tool_use_id": "toolu_sub1_grep"
+      }
+    },
+    {
+      "at": 2600,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "agent-review-2",
+        "agent_type": "code-reviewer",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/web-shop/src/cart.ts" },
+        "tool_use_id": "toolu_sub2_read"
+      }
+    },
+    { "checkpoint": "parallel" },
+    {
+      "at": 3000,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "agent-explore-1",
+        "agent_type": "Explore",
+        "tool_name": "Grep",
+        "tool_input": { "pattern": "checkoutTotal" },
+        "tool_response": { "matches": "SECRET-OUTPUT" },
+        "tool_use_id": "toolu_sub1_grep"
+      }
+    },
+    {
+      "at": 3100,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "agent-explore-1",
+        "agent_type": "Explore",
+        "stop_hook_active": false,
+        "last_assistant_message": "SECRET-MESSAGE found it"
+      }
+    },
+    { "checkpoint": "explore-done" },
+    { "at": 8099, "tick": true },
+    { "checkpoint": "grace-not-over" },
+    { "at": 8100, "tick": true },
+    { "checkpoint": "explore-removed" },
+    {
+      "at": 9000,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "agent-review-2",
+        "agent_type": "code-reviewer",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/web-shop/src/cart.ts" },
+        "tool_response": { "content": "SECRET-OUTPUT" },
+        "tool_use_id": "toolu_sub2_read"
+      }
+    },
+    {
+      "at": 9100,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "agent-review-2",
+        "agent_type": "code-reviewer",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "at": 9200,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Task",
+        "tool_input": { "subagent_type": "Explore" },
+        "tool_response": { "content": "SECRET-OUTPUT" },
+        "tool_use_id": "toolu_task_explore"
+      }
+    },
+    {
+      "at": 9300,
+      "event": {
+        "session_id": "sess-parallel",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "acceptEdits",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    { "at": 14100, "tick": true },
+    { "checkpoint": "all-done" }
+  ]
+}

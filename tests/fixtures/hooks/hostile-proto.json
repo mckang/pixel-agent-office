@@ -1,0 +1,14 @@
+{
+  "hook_event_name": "Stop",
+  "session_id": "proto-s",
+  "cwd": "/w/p",
+  "__proto__": {
+    "polluted": true,
+    "agent_id": "from-proto"
+  },
+  "constructor": {
+    "prototype": {
+      "polluted": true
+    }
+  }
+}

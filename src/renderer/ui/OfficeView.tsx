@@ -1,0 +1,459 @@
+import { useEffect, useRef, useState, type RefObject } from 'react'
+import type { OfficeState } from '../../shared/types'
+import { browserLoopHost, createLoop } from '../engine/loop'
+import {
+  bubbleRequests,
+  bubbleSignature,
+  headObstacles,
+  withoutText,
+  type Bubble,
+  type BubbleRequest,
+  type Box,
+  type HeadObstacle
+} from '../engine/bubbles'
+import {
+  domObstacle,
+  drawBubbles,
+  drawOverlay,
+  type Label,
+  type OverlayView
+} from '../engine/render/overlay'
+import type { SceneSummary } from '../engine/scene'
+import { WorldRenderer } from '../engine/render/world'
+import {
+  characterKey,
+  createWorld,
+  reconcile,
+  setSessionAttention,
+  step,
+  timeUntilChange,
+  waitingClusters
+} from '../engine/sim'
+import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
+import { cssToWorld, fitViewport } from '../engine/viewport'
+import { hitTest } from '../engine/hit'
+import { attentionClock } from './clock'
+import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
+import { panelSide, panelSideFor } from './panelSide'
+import { outlinedKeys, selection } from './selection'
+
+/**
+ * The office (office-renderer US-001/US-002): the world canvas, blitted at the largest integer
+ * scale that fits and letterboxed, plus a text overlay canvas at device-pixel resolution for
+ * nameplates, the "+N" marker and speech bubbles (US-005). Each `OfficeState` snapshot is reconciled into the character
+ * world (sessions seated at desk clusters, each character acting out its current tool or raising
+ * its hand for an approval; US-004: walking in and out of the door and to the rack /
+ * bookshelf). Runs the render loop: stopped while hidden, 15 fps while unfocused, every step
+ * while anyone walks, asleep until the next sprite frame change while nothing moves.
+ * `data-scale` / `data-loop` / `data-characters` (incl. characters still walking out) /
+ * `data-overflow` on the world canvas expose the current state for E2E.
+ * `obstacleRef`: a DOM control drawn over the office (the drawer toggle); bubbles avoid its box
+ * (US-005 QA m20), re-measured on every resize / DPR change.
+ * glanceability US-002: sessions without events for `QUIET_MS` are drawn dimmed. The cue is
+ * derived from the snapshot and the wall clock (shared attention model); the loop's sleep is
+ * capped at the next quiet / stale crossing, so it is drawn without polling.
+ * glanceability US-001: a session waiting for an approval gets a pulsing `!` over each blocked
+ * character, a highlight tint on its cluster's floor and its wait age after the nameplate. The
+ * pulse is part of the simulation's sprite timing; sprite-only changes are drawn on a 250 ms
+ * grid (≤ 4 draws/s however many characters breathe) and the age label wakes the loop only when
+ * its text changes (≤ 1/s), so a waiting idle office still sleeps between changes.
+ * glanceability US-005: a click picks the top-most character under the pointer (pure hit test
+ * in world px, every integer scale / DPR / letterbox) and selects it; a click on empty floor
+ * clears the selection. The selected and the keyboard-focused character are outlined (one
+ * redraw per change, the loop stays asleep otherwise). An off-canvas list of buttons, one per
+ * character with an accessible name, lets Tab / Shift+Tab cycle the characters and Enter open
+ * the detail panel.
+ * glanceability US-008: bubbles avoid the heads (and `!` markers) of characters standing still
+ * when they can; `hideTargets` (preference) shows the tool name only in bubbles.
+ */
+export function OfficeView({
+  obstacleRef,
+  hideTargets = false
+}: {
+  obstacleRef?: RefObject<HTMLElement | null>
+  hideTargets?: boolean
+}): React.JSX.Element {
+  const [targets, setTargets] = useState<CharacterTarget[]>([])
+  const hideTargetsRef = useRef(hideTargets)
+  /** Set by the office effect: redraws the bubbles after `hideTargets` changed. */
+  const refreshBubblesRef = useRef<(() => void) | undefined>(undefined)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const worldRef = useRef<HTMLCanvasElement>(null)
+  const overlayRef = useRef<HTMLCanvasElement>(null)
+
+  useEffect(() => {
+    const container = containerRef.current
+    const world = worldRef.current
+    const overlay = overlayRef.current
+    if (!container || !world || !overlay) return
+    const worldCtx = world.getContext('2d')
+    const overlayCtx = overlay.getContext('2d')
+    if (!worldCtx || !overlayCtx) {
+      console.error('[pixel-office] 2D canvas context unavailable')
+      return
+    }
+
+    const renderer = new WorldRenderer()
+    const scene = createWorld()
+    let view: OverlayView | undefined
+    let labels: Label[] = []
+    let uiObstacles: Box[] = []
+    let bubbles: Bubble[] = []
+    let bubbleSlots: ReadonlyMap<string, number> = new Map()
+    let bubbleSig = ''
+    let heads: HeadObstacle[] = []
+    const measured = new Map<string, number>()
+    let drawnVersion = -1
+    let drawnLabels = -1
+    let worldStale = true
+    let overlayStale = true
+    /** E2E only (scene probe gate): the next draw throws, to check the loop survives it. */
+    let failNextDraw = false
+    let latest: OfficeState | undefined
+    /** Wall-clock ms when the attention cues next change on their own (Infinity: never). */
+    let attentionDueAt = Infinity
+    /** Shared with the detail panel; offset only in E2E (scene probe gate). */
+    const wallNow = (): number => attentionClock.now()
+    let outlined = outlinedKeys(selection.get())
+    let targetsSig = ''
+
+    /**
+     * Re-derives the attention cues (quiet sessions, approval waits and their age) at `now`;
+     * true when anything changed.
+     */
+    const refreshAttention = (now: number): boolean => {
+      if (!latest) return false
+      const cues = sessionCues(latest, now)
+      attentionDueAt = now + cues.msUntilChange
+      const changed = setSessionAttention(scene, cues.quiet, cues.waits)
+      if (changed) overlayStale = true
+      return changed
+    }
+
+    /** The detail panel docks away from the selected character (US-007, integration e2e-m1). */
+    const syncPanelSide = (): void => {
+      const { selected } = selection.get()
+      const c = selected && scene.characters.get(characterKey(selected.sessionId, selected.agentId))
+      if (c) panelSide.set(panelSideFor(c.x))
+    }
+
+    const draw = (): void => {
+      if (failNextDraw) {
+        failNextDraw = false
+        throw new Error('injected draw failure (E2E)')
+      }
+      let requests: BubbleRequest[] | undefined
+      const bubbleOptions = { hideTargets: hideTargetsRef.current }
+      if (worldStale || drawnVersion !== scene.version) {
+        // Characters that walked out of the door are removed by the simulation step.
+        const count = String(scene.characters.size)
+        if (world.dataset['characters'] !== count) world.dataset['characters'] = count
+        renderer.draw(worldCtx, scene.characters.values(), waitingClusters(scene), outlined)
+        drawnVersion = scene.version
+        worldStale = false
+        syncPanelSide()
+        // Bubbles follow their characters: redraw the overlay only when one moved or changed
+        // (not on every sprite frame), so idle sleeping is unaffected.
+        requests = bubbleRequests(scene.characters.values(), bubbleOptions)
+        heads = headObstacles(scene.characters.values())
+        const sig = bubbleSignature(requests, heads)
+        if (sig !== bubbleSig) {
+          bubbleSig = sig
+          overlayStale = true
+        }
+      }
+      if (drawnLabels !== scene.labelsVersion) {
+        // Nameplates / "+N" can change without a snapshot (a held cluster freed by a leaver).
+        world.dataset['overflow'] = String(scene.overflow)
+        overlayStale = true
+      }
+      if (overlayStale && view) {
+        labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
+        if (!requests) {
+          requests = bubbleRequests(scene.characters.values(), bubbleOptions)
+          heads = headObstacles(scene.characters.values())
+          bubbleSig = bubbleSignature(requests, heads)
+        }
+        const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
+        bubbles = drawBubbles(overlayCtx, requests, obstacles, view, bubbleSlots, measured, heads)
+        bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
+        overlayStale = false
+        drawnLabels = scene.labelsVersion
+      }
+    }
+
+    const loop = createLoop(
+      {
+        step: (dt) => {
+          const now = wallNow()
+          const cues = now >= attentionDueAt && refreshAttention(now)
+          return step(scene, dt) || cues
+        },
+        // Sprite-only changes are batched on the 250 ms pulse grid and cue changes (age label)
+        // ride on those draws (cues.ts `alignedWait`, `wakeAfter`).
+        msUntilChange: () =>
+          wakeAfter(
+            alignedWait(scene.time, timeUntilChange(scene)) * 1000,
+            attentionDueAt - wallNow()
+          ),
+        draw
+      },
+      browserLoopHost(),
+      (state) => {
+        world.dataset['loop'] = state
+      }
+    )
+
+    const layout = (): void => {
+      const dpr = window.devicePixelRatio || 1
+      const { clientWidth, clientHeight } = container
+      const fit = fitViewport(clientWidth, clientHeight, dpr)
+      if (world.width !== fit.deviceWidth) world.width = fit.deviceWidth
+      if (world.height !== fit.deviceHeight) world.height = fit.deviceHeight
+      world.style.width = `${fit.cssWidth}px`
+      world.style.height = `${fit.cssHeight}px`
+      world.style.left = `${fit.left}px`
+      world.style.top = `${fit.top}px`
+      world.dataset['scale'] = String(fit.scale)
+      overlay.width = Math.round(clientWidth * dpr)
+      overlay.height = Math.round(clientHeight * dpr)
+      overlayCtx.clearRect(0, 0, overlay.width, overlay.height)
+      measured.clear()
+      view = {
+        scale: fit.scale,
+        left: fit.left,
+        top: fit.top,
+        dpr,
+        width: overlay.width,
+        height: overlay.height
+      }
+      const control = obstacleRef?.current
+      const box = control
+        ? domObstacle(control.getBoundingClientRect(), container.getBoundingClientRect(), view)
+        : undefined
+      uiObstacles = box ? [box] : []
+      worldStale = true
+      overlayStale = true
+      loop.markDirty()
+    }
+
+    const applyState = (state: OfficeState): void => {
+      // Bring the simulation up to now first: a snapshot arriving during a sleep must not be
+      // stepped through the time that passed before it (walkers would jump ahead).
+      loop.catchUp()
+      latest = state
+      reconcile(scene, state)
+      // Any new event undims its session at once.
+      refreshAttention(wallNow())
+      publishTargets(state)
+      world.dataset['characters'] = String(scene.characters.size)
+      world.dataset['overflow'] = String(scene.overflow)
+      overlayStale = true
+      loop.markDirty()
+    }
+
+    /** Keyboard list: the present characters, re-published only when it changes. */
+    const publishTargets = (state: OfficeState): void => {
+      const next = characterTargets(scene.characters.values(), state)
+      const sig = next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')
+      if (sig === targetsSig) return
+      targetsSig = sig
+      setTargets(next)
+      const { focused } = selection.get()
+      if (focused && !next.some((t) => sameTarget(t, focused))) selection.focus(null)
+    }
+
+    refreshBubblesRef.current = () => {
+      overlayStale = true
+      loop.markDirty()
+    }
+
+    const unsubscribeSelection = selection.subscribe(() => {
+      syncPanelSide()
+      const next = outlinedKeys(selection.get())
+      if ([...next].join('\u0000') === [...outlined].join('\u0000')) return
+      outlined = next
+      worldStale = true
+      loop.markDirty()
+    })
+
+    const onClick = (event: MouseEvent): void => {
+      // Only clicks on the office itself (not on the off-canvas buttons inside it).
+      if (event.target !== world && event.target !== overlay && event.target !== container) return
+      if (!view) return
+      const box = container.getBoundingClientRect()
+      const at = cssToWorld(
+        { scale: view.scale, left: view.left, top: view.top, dpr: view.dpr },
+        event.clientX - box.left,
+        event.clientY - box.top
+      )
+      const key = at && hitTest(scene, at.x, at.y)
+      const c = key !== undefined ? scene.characters.get(key) : undefined
+      if (c) selection.select({ sessionId: c.sessionId, agentId: c.agentId })
+      else selection.clear()
+    }
+    container.addEventListener('click', onClick)
+
+    // E2E scene summary: only when main's dev/test gate allows it (office-renderer US-006).
+    if (window.pixelOffice.sceneProbe === true) exposeScene()
+    function exposeScene(): void {
+      Object.defineProperty(world, 'pixelOfficeScene', {
+        configurable: true,
+        get: (): SceneSummary => ({
+          characters: [...scene.characters.values()].map((c) => ({
+            key: c.key,
+            sessionId: c.sessionId,
+            agentId: c.agentId,
+            cluster: c.cluster,
+            seat: `${c.seat.kind}:${c.seat.index}`,
+            palette: c.palette,
+            pose: c.pose,
+            x: c.x,
+            y: c.y,
+            state: c.state,
+            facing: c.facing,
+            action: c.action,
+            anim: c.anim,
+            raisedHand: c.raisedHand,
+            screenOn: c.screenOn,
+            attention: c.attention
+          })),
+          labels: labels.map((label) => ({ ...label })),
+          // Boxes and kinds only: bubble text (tool names / targets) is never exposed here.
+          bubbles: bubbles.map(withoutText),
+          overflow: scene.overflow,
+          view: view && { ...view },
+          clockOffsetMs: attentionClock.offset()
+        })
+      })
+      // Shifts the clock the attention cues use (quiet after 15 min) without waiting for it.
+      Object.defineProperty(world, 'pixelOfficeSetClockOffset', {
+        configurable: true,
+        value: (ms: unknown): void => {
+          if (typeof ms !== 'number' || !Number.isFinite(ms)) return
+          attentionClock.setOffset(ms)
+          loop.catchUp()
+          if (refreshAttention(wallNow())) worldStale = true
+          loop.markDirty()
+        }
+      })
+      // Makes the next frame's draw throw once (maintenance US-002 AC2 E2E).
+      Object.defineProperty(world, 'pixelOfficeFailNextDraw', {
+        configurable: true,
+        value: (): void => {
+          failNextDraw = true
+          worldStale = true
+          loop.markDirty()
+        }
+      })
+    }
+
+    // Frame stats for E2E/perf checks (demo gate only; `perf` is absent otherwise).
+    window.pixelOffice.perf?.attach(() => {
+      const stats = loop.frameStats()
+      return {
+        samples: loop.frameTimes(),
+        p50: stats.p50,
+        p95: stats.p95,
+        max: stats.max,
+        ...loop.counters(),
+        loop: loop.state(),
+        characters: scene.characters.size,
+        at: performance.now()
+      }
+    })
+
+    let pushed = false
+    const unsubscribeState = window.pixelOffice.onState((state) => {
+      pushed = true
+      applyState(state)
+    })
+    // A pushed snapshot is newer than whatever this request returns.
+    window.pixelOffice
+      .getState()
+      .then((state) => {
+        if (!pushed) applyState(state)
+      })
+      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
+
+    const syncVisibility = (): void => loop.setVisible(document.visibilityState === 'visible')
+    const syncFocus = (): void => loop.setFocused(document.hasFocus())
+
+    // Device-pixel-ratio changes (moving to another display) don't resize the element.
+    let dprQuery: MediaQueryList | undefined
+    const watchDpr = (): void => {
+      dprQuery?.removeEventListener('change', onDprChange)
+      dprQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      dprQuery.addEventListener('change', onDprChange)
+    }
+    function onDprChange(): void {
+      watchDpr()
+      layout()
+    }
+
+    const resizeObserver = new ResizeObserver(layout)
+    resizeObserver.observe(container)
+    document.addEventListener('visibilitychange', syncVisibility)
+    window.addEventListener('focus', syncFocus)
+    window.addEventListener('blur', syncFocus)
+    watchDpr()
+    layout()
+    syncVisibility()
+    syncFocus()
+    loop.start()
+
+    return () => {
+      refreshBubblesRef.current = undefined
+      window.pixelOffice.perf?.attach(undefined)
+      unsubscribeState()
+      unsubscribeSelection()
+      container.removeEventListener('click', onClick)
+      loop.stop()
+      resizeObserver.disconnect()
+      document.removeEventListener('visibilitychange', syncVisibility)
+      window.removeEventListener('focus', syncFocus)
+      window.removeEventListener('blur', syncFocus)
+      dprQuery?.removeEventListener('change', onDprChange)
+    }
+  }, [obstacleRef])
+
+  useEffect(() => {
+    if (hideTargetsRef.current === hideTargets) return
+    hideTargetsRef.current = hideTargets
+    refreshBubblesRef.current?.()
+  }, [hideTargets])
+
+  return (
+    <div className="office-view" ref={containerRef} data-testid="office-view">
+      <canvas
+        className="office-world"
+        ref={worldRef}
+        data-testid="office-canvas"
+        role="img"
+        aria-label="Pixel office"
+      />
+      <canvas
+        className="office-overlay"
+        ref={overlayRef}
+        data-testid="office-overlay"
+        aria-hidden="true"
+      />
+      <ul className="office-characters" aria-label="Office characters">
+        {targets.map((target) => (
+          <li key={target.key}>
+            <button
+              type="button"
+              aria-label={target.label}
+              data-character-key={target.key}
+              onFocus={() => selection.focus(target)}
+              onBlur={() => selection.focus(null)}
+              onClick={() => selection.select(target)}
+            >
+              {target.label}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}

@@ -1,0 +1,95 @@
+{
+  "description": "Mirrors a real interactive approval (Claude Code 2.1.336, US-008 T1, 2026-12-04): main Bash → permission_prompt without agent_id → approved after 34 s → PostToolUse → Stop → a SubagentStop for an internal agent that never started and has no agent_type. Event order and relative timing as captured; payloads synthetic.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "for f in *.ts; do wc -l \"$f\"; done",
+          "description": "Count lines in each TypeScript file"
+        },
+        "tool_use_id": "toolu_01BashLoop"
+      }
+    },
+    {
+      "checkpoint": "bash-started"
+    },
+    {
+      "at": 6000,
+      "event": {
+        "session_id": "7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "waiting-approval"
+    },
+    {
+      "at": 40000,
+      "event": {
+        "session_id": "7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "for f in *.ts; do wc -l \"$f\"; done",
+          "description": "Count lines in each TypeScript file"
+        },
+        "tool_response": {
+          "stdout": "SECRET-OUTPUT",
+          "stderr": "",
+          "interrupted": false
+        },
+        "tool_use_id": "toolu_01BashLoop"
+      }
+    },
+    {
+      "checkpoint": "approved"
+    },
+    {
+      "at": 44000,
+      "event": {
+        "session_id": "7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "SECRET-MESSAGE Done."
+      }
+    },
+    {
+      "checkpoint": "stopped"
+    },
+    {
+      "at": 44050,
+      "event": {
+        "session_id": "7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "a0c3e8f17b2d9465",
+        "stop_hook_active": false,
+        "agent_transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/7b5e2d90-1c4f-4a63-9e8d-6f0a3b7c2d15/subagents/agent-a0c3e8f17b2d9465.jsonl",
+        "last_assistant_message": "SECRET-MESSAGE"
+      }
+    },
+    {
+      "checkpoint": "internal-agent-stopped"
+    }
+  ]
+}

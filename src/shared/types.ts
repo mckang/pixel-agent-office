@@ -1,0 +1,373 @@
+// Types shared by main, preload and renderer. Must stay free of Electron and Node imports.
+
+/** argv prefix main uses to hand the app version to the sandboxed preload. */
+export const VERSION_ARG_PREFIX = '--pixel-office-version='
+
+/**
+ * argv prefix main uses to turn on dev/test instrumentation in the preload: a comma list of
+ * `perf` and `scene`. Passed only when main's gate allows it (src/main/demo/gate.ts).
+ */
+export const INSTRUMENT_ARG_PREFIX = '--pixel-office-instrument='
+
+/** Render-loop numbers for E2E/perf checks (office-renderer US-006 AC2). */
+export interface PerfSnapshot {
+  /** Work time (step + draw) of the most recent drawn frames, ms, oldest first. */
+  samples: number[]
+  /** Percentiles over `samples`. */
+  p50: number
+  p95: number
+  max: number
+  /** Loop callbacks run (one per requestAnimationFrame) since the office view started. */
+  ticks: number
+  /** Frames actually drawn since the office view started. */
+  draws: number
+  /** Loop state: 'stopped' | 'idle' | 'sleeping' | 'running'. */
+  loop: string
+  characters: number
+  /** `performance.now()` when the snapshot was taken. */
+  at: number
+}
+
+/** Dev/test-only perf hook (`window.pixelOffice.perf`); absent unless main's gate allows it. */
+export interface PerfApi {
+  /** The office view registers the function that reads its loop stats (undefined detaches). */
+  readonly attach: (provider: (() => PerfSnapshot) | undefined) => void
+  /** Latest loop stats, or null before the office view attached. */
+  readonly read: () => PerfSnapshot | null
+}
+
+/** The API the preload script exposes to the renderer as `window.pixelOffice`. */
+export interface PixelOfficeApi {
+  /** App version from package.json, e.g. "0.1.0". */
+  readonly version: string
+  /** Current state of the local event server. */
+  readonly getStatus: () => Promise<ServerStatus>
+  /** Called on every server status change; returns an unsubscribe function. */
+  readonly onStatus: (callback: (status: ServerStatus) => void) => () => void
+  /**
+   * Called for every received event (oldest first, including events received before the
+   * page loaded); returns an unsubscribe function.
+   */
+  readonly onEvent: (callback: (event: IngestEvent) => void) => () => void
+  /** Whether the Pixel Office hooks are in the Claude Code user settings (US-004 AC1). */
+  readonly getHooksStatus: () => Promise<HooksStatus>
+  /** Preview of an install/uninstall; nothing is written (US-004 AC2). */
+  readonly planHooks: (action: HooksAction) => Promise<HooksPlanResult>
+  /** Applies a plan previously returned by `planHooks` (single use, short-lived). */
+  readonly applyHooks: (planId: string) => Promise<HooksApplyResult>
+  /** Hides the startup token notice for the rest of this launch (US-007 AC1); new status. */
+  readonly dismissTokenNotice: () => Promise<HooksStatus>
+  /** The current live session/agent model (event-ingest US-006 AC1). */
+  readonly getState: () => Promise<OfficeState>
+  /**
+   * Called with a new snapshot after state changes (at most 10/s; the latest state always
+   * arrives); returns an unsubscribe function.
+   */
+  readonly onState: (callback: (state: OfficeState) => void) => () => void
+  /** Ingest counters (accepted, rejected by status, last event) per listener (US-007 AC2). */
+  readonly getIngestStats: () => Promise<IngestStats>
+  /** UI preferences (glanceability US-003, ADR-004 §4/§6). */
+  readonly getPrefs: () => Promise<UiPrefs>
+  /** Sets one preference; resolves to the preferences after the change (rejects if invalid). */
+  readonly setPref: (key: UiPrefKey, value: boolean) => Promise<UiPrefs>
+  /** Mutes / unmutes approval notifications of one session for this run (US-004). */
+  readonly muteSession: (sessionId: string, muted: boolean) => Promise<boolean>
+  /** Called with the preferences after every change; returns an unsubscribe function. */
+  readonly onPrefs: (callback: (prefs: UiPrefs) => void) => () => void
+  /** Called when a tray (or notification) click asks to select a session; returns an unsubscribe. */
+  readonly onSelectSession: (callback: (request: SelectSessionRequest) => void) => () => void
+  /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
+  readonly perf?: PerfApi
+  /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
+  readonly sceneProbe?: true
+}
+
+/** Boolean UI preferences the renderer may read and set (ADR-004 §4). */
+export const UI_PREF_KEYS = ['notifications', 'alwaysOnTop', 'compact', 'hideTargets'] as const
+export type UiPrefKey = (typeof UI_PREF_KEYS)[number]
+export type UiPrefs = Record<UiPrefKey, boolean>
+
+/** `ui:select` push payload: main asks the renderer to select a session's lead character. */
+export interface SelectSessionRequest {
+  sessionId: string
+}
+
+/** Why the app wrote a new auth token at startup (event-ingest US-007 AC1, SRE G4). */
+export type TokenRegenReason = 'missing' | 'malformed' | 'not-regular'
+
+/** Hook status shown in the Hooks panel (event-ingest US-004 AC1). */
+export type HooksState = 'not-installed' | 'installed-current' | 'installed-outdated' | 'error'
+
+export type HooksAction = 'install' | 'uninstall'
+
+export interface HooksStatus {
+  state: HooksState
+  /** The Claude Code user settings file the app reads and edits (display only). */
+  settingsPath: string
+  /** Why the settings could not be read (state 'error'). */
+  message?: string
+  /** Set when installing is not possible right now, with the reason shown to the user. */
+  installBlocked?: string
+  /**
+   * Set when this launch wrote a new auth token while hooks were installed (decided by main at
+   * startup, US-007 AC1) and the notice has not been dismissed; the panel shows a one-time
+   * notice. Never the token itself.
+   */
+  tokenRegenerated?: TokenRegenReason
+}
+
+/** One line of the preview: what happens to an event's Pixel Office handler. */
+export interface HooksPlanChange {
+  event: string
+  change: 'add' | 'replace' | 'remove'
+}
+
+/** A previewed change (US-004 AC2). `command` holds the token file path, never the token. */
+export interface HooksPlan {
+  /** Single-use id that `applyHooks` must present. */
+  id: string
+  action: HooksAction
+  settingsPath: string
+  changes: HooksPlanChange[]
+  /** The hook command that will be added (install) or is being removed (uninstall). */
+  command: string
+  /** True when applying would not change the file (already installed / nothing to remove). */
+  noop: boolean
+}
+
+export type HooksPlanResult = { ok: true; plan: HooksPlan } | { ok: false; error: string }
+
+/** Backups of settings.json the installer keeps (newest first); older ones are pruned. */
+export const HOOKS_BACKUPS_KEPT = 3
+
+export type HooksApplyResult =
+  | { ok: true; changed: boolean; backupPath?: string; status: HooksStatus }
+  | { ok: false; error: string; status: HooksStatus }
+
+/** Claude Code hook events Pixel Office understands (ADR-002 §1). */
+export const KNOWN_HOOK_EVENTS = [
+  'SessionStart',
+  'SessionEnd',
+  'UserPromptSubmit',
+  'PreToolUse',
+  'PostToolUse',
+  'PostToolUseFailure',
+  'SubagentStart',
+  'SubagentStop',
+  'Notification',
+  'Stop'
+] as const
+
+export type KnownHookEvent = (typeof KNOWN_HOOK_EVENTS)[number]
+
+/**
+ * A validated hook event (ADR-002 §4): built field by field from an allowlist, every string
+ * stripped of control/format characters and capped. Prompts, tool inputs and responses,
+ * transcript paths and every other field are dropped. This is the only event shape that is
+ * kept in main or sent to the renderer.
+ */
+export interface IngestEvent {
+  /** The hook event, or 'unknown' for a name this version does not know (forward compatible). */
+  kind: KnownHookEvent | 'unknown'
+  /** `hook_event_name` as sent (sanitized, ≤ 64). */
+  name: string
+  /** `session_id` (sanitized, ≤ 128). */
+  sessionId: string
+  /** Basename of `cwd` (sanitized, ≤ 64); empty when `cwd` was missing. */
+  project: string
+  /** Set on events from inside a subagent and on SubagentStart/Stop. */
+  agentId?: string
+  agentType?: string
+  /** Tool events only. */
+  tool?: string
+  /** Pairs PreToolUse with PostToolUse(Failure). */
+  toolUseId?: string
+  /** Short summary of what the tool works on (file basename, command head, URL host; ≤ 120). */
+  target?: string
+  /** Notification only, e.g. 'permission_prompt', 'idle_prompt'. */
+  notificationType?: string
+  permissionMode?: string
+  /** When main received the event, ms since the epoch. */
+  receivedAt: number
+}
+
+/** One tool call an agent is running (event-ingest US-005 AC2). */
+export interface AgentActivity {
+  tool: string
+  target?: string
+  /** Pairs the PreToolUse that set this activity with the PostToolUse that clears it. */
+  toolUseId?: string
+  /** When the tool started (main clock, ms since the epoch). */
+  since: number
+}
+
+/** The main agent of a session or one of its subagents (event-ingest US-005 AC1). */
+export interface AgentState {
+  /** `agent_id` for subagents; `MAIN_AGENT_ID` for the main agent. */
+  id: string
+  /** `agent_type` for subagents ('unknown' when never sent); 'main' for the main agent. */
+  type: string
+  isMain: boolean
+  /**
+   * Tool calls running in parallel, oldest first (newest = what the agent does right now; see
+   * `currentActivity`). Keyed by `toolUseId`; calls without one take one slot per tool name.
+   * At most 16 (the oldest is dropped). Omitted when the agent runs no tool.
+   */
+  activities?: AgentActivity[]
+  /** When the agent was first seen; used to evict the oldest subagents (AC5). */
+  startedAt: number
+  /** Set by SubagentStop: when the subagent finished. Removed after a short grace period. */
+  done?: number
+}
+
+export type SessionStatus = 'working' | 'idle' | 'stale'
+
+/** A tool call an approval wait is tied to (event-ingest US-005 AC3). */
+export interface ToolRef {
+  agentId: string
+  tool: string
+  toolUseId?: string
+}
+
+/**
+ * Who an approval wait blocks. Set from the permission prompt: the agent named by its
+ * `agent_id` (with that agent's open tool calls), else every tool call open at that moment
+ * (and their agents), else the main agent. The scope shrinks as scoped calls end or scoped
+ * agents move on (new tool, SubagentStop); the wait clears when no agent is left, or on
+ * UserPromptSubmit / Stop / an `idle_prompt` Notification / SessionEnd (a prompt denied with
+ * Esc sends no event of its own; glanceability US-002). UserPromptSubmit and `idle_prompt`
+ * also end the main agent's scoped calls (the denied call never gets its PostToolUse). Agents
+ * removed from the session (subagent cap, done grace period) are dropped from the scope; if
+ * none is left the wait stays on the main agent (`orphaned`).
+ */
+export interface ApprovalScope {
+  /** Agents to show as blocked (the office highlights them). Never empty. */
+  agentIds: string[]
+  /** Open tool calls of those agents the wait is tied to; empty for an agent-level wait. */
+  tools: ToolRef[]
+  /**
+   * Every blocked agent was removed before the prompt was seen to end: the wait is shown on the
+   * main agent and ends only on UserPromptSubmit / Stop / SessionEnd or a new prompt.
+   */
+  orphaned?: true
+}
+
+/** One Claude Code session (event-ingest US-005 AC1–AC4). Keyed by `session_id`. */
+export interface SessionState {
+  id: string
+  /** Basename of the session's cwd (may be empty). */
+  project: string
+  status: SessionStatus
+  /** Set while Claude Code waits for the user: tool approval or a new prompt. */
+  waiting?: 'approval' | 'input'
+  /** Present exactly when `waiting` is 'approval': who is blocked on the prompt (AC3). */
+  approval?: ApprovalScope
+  /**
+   * Present exactly when `waiting` is 'approval': when the wait started (main clock, ms since
+   * the epoch). Kept while the wait stays (a second prompt does not reset it); glanceability
+   * US-002 derives the wait age and `stale?` from it (`src/shared/attention.ts`).
+   */
+  waitingSince?: number
+  /**
+   * Snapshot only (never set by the reducer): approval notifications of this session are muted
+   * for this run (glanceability US-004). Main adds it from its runtime mute store.
+   */
+  muted?: true
+  /** Main agent under `MAIN_AGENT_ID`, subagents under their `agent_id`. */
+  agents: Record<string, AgentState>
+  /** When the last event of this session arrived. */
+  lastEventAt: number
+}
+
+/** The whole live model: every known session on this machine. */
+export interface OfficeState {
+  sessions: Record<string, SessionState>
+  /** When the state last changed (0 = never). */
+  updatedAt: number
+}
+
+/** Key and id of the main agent in `SessionState.agents`. */
+export const MAIN_AGENT_ID = 'main'
+
+/** What the agent does right now: its most recently started tool call, if any. */
+export function currentActivity(agent: AgentState): AgentActivity | undefined {
+  return agent.activities?.at(-1)
+}
+
+/** Ingest counters of one listener since launch (event-ingest US-007 AC2, SRE G5). */
+export interface TransportCounters {
+  /** Events accepted (202). */
+  accepted: number
+  /** Refused requests by HTTP status code, e.g. `{ "401": 3, "413": 1 }`. `/health` 200 is not counted. */
+  rejected: Record<string, number>
+  /** When the last event was accepted, ms since the epoch (0 = never). */
+  lastEventAt: number
+}
+
+/** In-memory ingest counters for the debug view. Never served on the unauthenticated `/health`. */
+export interface IngestStats {
+  socket: TransportCounters
+  tcp: TransportCounters
+}
+
+/** The TCP listener (127.0.0.1, manual/debug use). */
+export type TcpEndpointStatus =
+  | { state: 'listening'; host: string; port: number }
+  | { state: 'error'; code: 'EADDRINUSE' | string; port: number; message: string }
+
+/** The Unix-socket listener used by the hooks (ADR-002). */
+export type SocketEndpointStatus =
+  | { state: 'listening'; path: string }
+  | { state: 'error'; code: 'SOCKET_IN_USE' | string; path: string; message: string }
+
+/**
+ * State of the local event server, as reported to the renderer: one entry per endpoint.
+ * `state` is 'listening' only when every configured endpoint listens.
+ */
+export interface ServerStatus {
+  state: 'listening' | 'error'
+  tcp: TcpEndpointStatus
+  /** Absent when the server was started without a socket path. */
+  socket?: SocketEndpointStatus
+  /**
+   * Set (with `state` 'error') when the window's renderer crashed again within 10 s of the
+   * previous crash and auto-reload stopped (maintenance US-001 AC3). Sticky for the run.
+   */
+  renderer?: { state: 'error'; message: string }
+}
+
+/** Fixed IPC channel names (ADR-001). Wiring lives in main/preload (US-002 T2, US-003). */
+export const IPC_CHANNELS = {
+  /** main -> renderer: `IngestEvent` */
+  event: 'pixel:event',
+  /** main -> renderer: `ServerStatus` */
+  status: 'pixel:status',
+  /** renderer -> main (invoke): returns `ServerStatus` */
+  getStatus: 'pixel:get-status',
+  /** renderer -> main (invoke): returns `HooksStatus` */
+  hooksStatus: 'pixel:hooks-status',
+  /** renderer -> main (invoke, `HooksAction`): returns `HooksPlanResult` */
+  hooksPlan: 'pixel:hooks-plan',
+  /** renderer -> main (invoke, plan id): returns `HooksApplyResult` */
+  hooksApply: 'pixel:hooks-apply',
+  /** renderer -> main (invoke, no arguments): returns `HooksStatus` without the token notice */
+  hooksDismissTokenNotice: 'pixel:hooks-dismiss-token-notice',
+  /** main -> renderer: `OfficeState` snapshot (throttled, ≤ 10/s) */
+  state: 'pixel:state',
+  /** renderer -> main (invoke): returns the current `OfficeState` */
+  getState: 'pixel:get-state',
+  /** renderer -> main (invoke): returns `IngestStats` (debug view) */
+  getIngestStats: 'pixel:get-ingest-stats',
+  /** renderer -> main (invoke): returns `UiPrefs` (ADR-004 §6 `prefs:get`) */
+  prefsGet: 'pixel:prefs-get',
+  /** renderer -> main (invoke, `UiPrefKey`, boolean): returns `UiPrefs` (`prefs:set`) */
+  prefsSet: 'pixel:prefs-set',
+  /** renderer -> main (invoke, session id, boolean): returns the new mute flag (`session:mute`) */
+  sessionMute: 'pixel:session-mute',
+  /** main -> renderer: `UiPrefs` after a change (`prefs`) */
+  prefs: 'pixel:prefs',
+  /** main -> renderer: `SelectSessionRequest` after a tray/notification click (`ui:select`) */
+  uiSelect: 'pixel:ui-select'
+} as const
+
+export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

@@ -1,0 +1,20 @@
+{
+  "session_id": "8f2c1a7e-3b4d-4e5f-9a6b-1c2d3e4f5a6b",
+  "transcript_path": "/Users/dev/.claude/projects/-Users-dev-work-acme-api/8f2c1a7e-3b4d-4e5f-9a6b-1c2d3e4f5a6b.jsonl",
+  "cwd": "/Users/dev/work/acme-api",
+  "permission_mode": "default",
+  "hook_event_name": "PostToolUse",
+  "agent_id": "agent-7f3e9c",
+  "agent_type": "code-reviewer",
+  "tool_name": "Read",
+  "tool_input": {
+    "file_path": "/Users/dev/work/acme-api/src/billing/invoice.ts"
+  },
+  "tool_response": {
+    "type": "text",
+    "file": {
+      "content": "SECRET-FILE-CONTENT export function invoice() {}"
+    }
+  },
+  "tool_use_id": "toolu_01ReadHHHH"
+}

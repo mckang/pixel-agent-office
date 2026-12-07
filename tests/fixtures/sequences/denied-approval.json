@@ -1,0 +1,208 @@
+{
+  "description": "glanceability US-002: approval prompts denied with Esc (Claude Code sends no event for the denial), shaped like the real captures of event-ingest US-008 (permission_prompt without agent_id, spawner tool `Agent`). Three interleaved sessions: A \u2014 Esc, 12 min of silence (stale wait), then UserPromptSubmit; B \u2014 Esc, idle_prompt 60 s later, then UserPromptSubmit; C \u2014 a subagent's Read is open when main's Bash prompt appears (fallback scope holds both), Esc, then UserPromptSubmit. Payloads synthetic; free text SECRET-*.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rm -rf build && npm run build",
+          "description": "Rebuild"
+        },
+        "tool_use_id": "toolu_01DenyA"
+      }
+    },
+    {
+      "at": 1000,
+      "event": {
+        "session_id": "9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rm -rf build && npm run build",
+          "description": "Rebuild"
+        },
+        "tool_use_id": "toolu_01DenyB"
+      }
+    },
+    {
+      "at": 2000,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "subagent_type": "general-purpose",
+          "description": "Survey tests",
+          "prompt": "SECRET-PROMPT survey"
+        },
+        "tool_use_id": "toolu_01AgentC"
+      }
+    },
+    {
+      "at": 2050,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "b5e9c1d7a3f20846",
+        "agent_type": "general-purpose"
+      }
+    },
+    {
+      "at": 2200,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "b5e9c1d7a3f20846",
+        "agent_type": "general-purpose",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/demo-proj/math.ts"
+        },
+        "tool_use_id": "toolu_01ReadC"
+      }
+    },
+    {
+      "at": 2400,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "rm -rf build && npm run build",
+          "description": "Rebuild"
+        },
+        "tool_use_id": "toolu_01DenyC"
+      }
+    },
+    {
+      "at": 5000,
+      "event": {
+        "session_id": "0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "a-waiting"
+    },
+    {
+      "at": 7000,
+      "event": {
+        "session_id": "9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "b-waiting"
+    },
+    {
+      "at": 8000,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "c-waiting"
+    },
+    {
+      "at": 40000,
+      "event": {
+        "session_id": "4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/4e7b1a9d-2c5f-4d83-b6e0-8f3a1c7d2e59.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT do not delete the build dir, just run the tests"
+      }
+    },
+    {
+      "checkpoint": "c-prompted"
+    },
+    {
+      "at": 67000,
+      "event": {
+        "session_id": "9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude is waiting for your input",
+        "notification_type": "idle_prompt"
+      }
+    },
+    {
+      "checkpoint": "b-idle"
+    },
+    {
+      "at": 90000,
+      "event": {
+        "session_id": "9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/9a3d5f1c-6e8b-4c27-a0f4-2b7e8d1c5a93.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT do not delete the build dir, just run the tests"
+      }
+    },
+    {
+      "checkpoint": "b-prompted"
+    },
+    {
+      "tick": true,
+      "at": 665000
+    },
+    {
+      "checkpoint": "a-denied-stale"
+    },
+    {
+      "at": 725000,
+      "event": {
+        "session_id": "0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/0c6e2b7d-4f19-4a8e-b3d5-7e1a9c2f6b40.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT do not delete the build dir, just run the tests"
+      }
+    },
+    {
+      "checkpoint": "a-prompted"
+    }
+  ]
+}

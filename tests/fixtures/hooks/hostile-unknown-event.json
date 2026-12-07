@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PermissionRequest",
+  "session_id": "u-1",
+  "cwd": "/w/proj",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "rm -rf SECRET"
+  },
+  "agent_id": "a-1"
+}

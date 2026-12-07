@@ -1,0 +1,782 @@
+:root {
+  /* Fixed so a compact window is exactly the office + this bar (main windowState.ts
+     STATUS_BAR_HEIGHT, glanceability US-007). */
+  --status-bar-height: 30px;
+  color-scheme: dark;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  background: #1b1b24;
+  color: #e8e6f0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  margin: 0;
+}
+
+/* Office + drawer; everything above the always-visible status bar. */
+.stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.office-view {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: #0f0d14;
+}
+
+.office-world {
+  position: absolute;
+  image-rendering: pixelated;
+}
+
+.office-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.drawer-toggle {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 3;
+  width: 2rem;
+  height: 2rem;
+  font: inherit;
+  font-size: 1.1rem;
+  line-height: 1;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  cursor: pointer;
+}
+
+.drawer-toggle[aria-expanded='true'] {
+  background: #3a3a54;
+}
+
+.drawer {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  width: min(48rem, 100%);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem 1rem;
+  background: rgba(27, 27, 36, 0.97);
+  border-left: 1px solid #34344a;
+  box-shadow: -0.5rem 0 1.5rem rgba(0, 0, 0, 0.4);
+}
+
+.drawer[hidden] {
+  display: none;
+}
+
+.drawer-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  /* Clears the toggle button. */
+  padding-right: 2.5rem;
+}
+
+.drawer-header h1 {
+  margin: 0;
+  font-size: 1.1rem;
+  letter-spacing: 0.1em;
+}
+
+.version {
+  margin: 0;
+  opacity: 0.5;
+  font-size: 0.85rem;
+}
+
+.status-bar {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: var(--status-bar-height);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0.75rem;
+  border-top: 1px solid #34344a;
+  background: #1b1b24;
+}
+
+/* glanceability US-001: sessions waiting for an approval, in the reserved highlight colour
+   (engine/palette.ts HIGHLIGHT). Kept to the status line's height. */
+.waiting-chip {
+  flex: 0 0 auto;
+  padding: 0 0.45rem;
+  border: 1px solid #ff9f1c;
+  border-radius: 3px;
+  color: #ff9f1c;
+  font-size: 0.85rem;
+  font-weight: bold;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.9rem;
+  /* One line, so the status bar never eats into the minimum room height (QA m1). */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Hook-silence marker (glanceability US-009): informational, deliberately not an alert colour. */
+.hook-silence {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  color: #a8a6b8;
+  white-space: nowrap;
+}
+
+.status-listening {
+  color: #8fd694;
+}
+
+.status-error {
+  color: #f08a8a;
+}
+
+.debug-log {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid #34344a;
+}
+
+.debug-log-collapsed {
+  flex: 0 0 auto;
+}
+
+.debug-log-header {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.debug-log h2 {
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.debug-log-toggle {
+  font: inherit;
+  font-size: 0.8rem;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.1rem 0.6rem;
+  cursor: pointer;
+}
+
+.ingest-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0 0 0.4rem;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+.debug-log-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.debug-log-body[hidden] {
+  display: none;
+}
+
+.debug-log-empty {
+  margin: 0;
+  opacity: 0.5;
+  font-size: 0.85rem;
+}
+
+.debug-log-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8rem;
+}
+
+.debug-log-row {
+  display: grid;
+  grid-template-columns: 5.5rem 11rem 9rem 8rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.2rem 0;
+  border-bottom: 1px solid #26263a;
+  /* Untrusted text (e.g. stacked combining marks) never paints over neighbouring rows. */
+  overflow: hidden;
+}
+
+.debug-log-time {
+  opacity: 0.6;
+}
+
+.debug-log-name,
+.debug-log-project,
+.debug-log-agent,
+.debug-log-detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.debug-log-name {
+  color: #9ecbff;
+}
+
+.debug-log-agent {
+  opacity: 0.8;
+}
+
+.debug-log-detail {
+  font-family: inherit;
+}
+
+/* Unknown event kinds are marked, so a look-alike of a known name cannot pass as one. */
+.debug-log-row-unknown .debug-log-name {
+  color: #c9a26b;
+  font-style: italic;
+}
+
+.debug-log-row-unknown .debug-log-name::before {
+  content: '? ';
+}
+
+.hooks-panel {
+  border-top: 1px solid #34344a;
+  font-size: 0.85rem;
+}
+
+.hooks-panel h2 {
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.hooks-panel h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+}
+
+.hooks-panel p {
+  margin: 0 0 0.4rem;
+}
+
+.hooks-status-installed-current {
+  color: #8fd694;
+}
+
+.hooks-status-installed-outdated {
+  color: #e6c86e;
+}
+
+.hooks-status-error,
+.hooks-message-error {
+  color: #f08a8a;
+}
+
+.hook-silence-note {
+  color: #a8a6b8;
+}
+
+.hooks-path,
+.hooks-note {
+  opacity: 0.7;
+  overflow-wrap: anywhere;
+}
+
+.hooks-token-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  border: 1px solid #4a6a8a;
+  background: #1f2836;
+  padding: 0.4rem 0.6rem;
+  margin: 0.4rem 0;
+}
+
+.hooks-token-notice p {
+  margin: 0;
+  flex: 1;
+}
+
+.hooks-token-notice button {
+  font: inherit;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.1rem 0.6rem;
+  cursor: pointer;
+}
+
+.hooks-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+}
+
+.hooks-actions button {
+  font: inherit;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.25rem 0.75rem;
+  cursor: pointer;
+}
+
+.hooks-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hooks-preview {
+  border: 1px solid #4a4a66;
+  background: #222230;
+  padding: 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.hooks-changes {
+  margin: 0 0 0.5rem;
+  padding-left: 1.25rem;
+  columns: 2;
+}
+
+.hooks-command {
+  max-height: 6rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+  background: #1b1b24;
+  padding: 0.5rem;
+  margin: 0 0 0.5rem;
+}
+
+.sessions-panel {
+  border-top: 1px solid #34344a;
+  font-size: 0.85rem;
+  flex: 0 1 auto;
+  max-height: 40%;
+  min-height: 4rem;
+  overflow-y: auto;
+}
+
+.sessions-header {
+  /* Stays visible while the list scrolls (US-007 M1). */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  background: #1b1b24;
+}
+
+.sessions-counts {
+  opacity: 0.75;
+}
+
+.sessions-panel h2 {
+  margin: 0.75rem 0 0.5rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.sessions-empty {
+  margin: 0;
+  opacity: 0.5;
+}
+
+.sessions-list,
+.session-agents {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.session {
+  /* Scrolled into view below the sticky header (US-007, QA US-006 m1). */
+  scroll-margin-top: 2.75rem;
+  border: 1px solid #34344a;
+  border-left: 3px solid #34344a;
+  padding: 0.35rem 0.6rem;
+  margin-bottom: 0.4rem;
+  overflow: hidden;
+}
+
+.session-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto auto;
+  gap: 0.6rem;
+  /* A button (glanceability US-006): selects the session's lead character. */
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.session-header:focus-visible {
+  outline: 2px solid #9ecbff;
+  outline-offset: 2px;
+}
+
+.session-agent-count,
+.session-attention {
+  opacity: 0.75;
+}
+
+.session-attn-waiting .session-attention {
+  color: #e6c86e;
+  opacity: 1;
+}
+
+.session-muted {
+  opacity: 0.6;
+}
+
+/* The session of the selected character (office, tray, notification or this list). */
+.session-selected {
+  outline: 2px solid #ffffff;
+  outline-offset: -2px;
+}
+
+.session-project,
+.agent-type,
+.agent-activity {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-project {
+  font-weight: bold;
+}
+
+.session-age {
+  opacity: 0.6;
+  text-align: right;
+}
+
+.session-working {
+  border-left-color: #8fd694;
+}
+
+.session-working .session-status {
+  color: #8fd694;
+}
+
+.session-input .session-status {
+  color: #9ecbff;
+}
+
+.session-idle .session-status {
+  opacity: 0.7;
+}
+
+/* Waiting approval: the session and its blocked agents stand out. */
+.session-approval {
+  border-color: #e6c86e;
+  border-left-color: #e6c86e;
+  background: #2e2a1c;
+}
+
+.session-approval .session-status {
+  color: #e6c86e;
+  font-weight: bold;
+}
+
+.session-stale {
+  opacity: 0.45;
+}
+
+/* Quiet (no events for 15 min, glanceability integration e2e-m2): the last-known status is
+   dimmed, never in its live colour next to "quiet 23m". */
+.session-attn-quiet .session-status {
+  color: inherit;
+  font-weight: normal;
+  opacity: 0.6;
+}
+
+.session-attn-quiet.session-working {
+  border-left-color: #34344a;
+}
+
+.session-agents {
+  margin-top: 0.25rem;
+}
+
+.agent {
+  display: grid;
+  grid-template-columns: 9rem minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  padding: 0.1rem 0 0.1rem 1rem;
+  overflow: hidden;
+}
+
+.agent-sub .agent-type::before {
+  content: '└ ';
+  opacity: 0.5;
+}
+
+.agent-done {
+  opacity: 0.5;
+}
+
+.agent-blocked {
+  background: #4a3f1a;
+  color: #f3dc8c;
+}
+
+.agent-badge {
+  color: #e6c86e;
+  font-weight: bold;
+}
+
+/* The agent that needed approval is gone; the wait is shown on main until the turn ends. */
+.agent-badge-orphaned {
+  font-style: italic;
+}
+
+/* glanceability US-005: detail panel of the selected character. Over the office and under the
+   drawer; on the right below the drawer toggle (never covers it). Integration e2e-m1: it docks on
+   the side away from the selected character (`detail-panel-left` / `-right`) and is at most half
+   the stage wide, so it stays in that half of the (centred) world and never hides the character. */
+.detail-panel {
+  position: absolute;
+  top: 3rem;
+  right: 0.5rem;
+  z-index: 1;
+  width: min(20rem, calc(50% - 1rem));
+  max-height: calc(100% - 3.5rem);
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 0.5rem 0.75rem 0.6rem;
+  font-size: 0.8rem;
+  background: rgba(27, 27, 36, 0.94);
+  border: 1px solid #4a4a66;
+  box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.4);
+  overflow-wrap: anywhere;
+}
+
+/* Nothing else sits on the left of the stage (the chips are in the status bar): top aligned. */
+.detail-panel-left {
+  left: 0.5rem;
+  right: auto;
+  top: 0.5rem;
+  max-height: calc(100% - 1rem);
+}
+
+.detail-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.detail-project {
+  flex: 1;
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.detail-close {
+  flex: 0 0 auto;
+  font: inherit;
+  line-height: 1;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.05rem 0.4rem;
+  cursor: pointer;
+}
+
+.detail-mute {
+  display: block;
+  margin: 0.4rem 0 0;
+  font: inherit;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+}
+
+.detail-mute[aria-pressed='true'] {
+  background: #3a3a52;
+  border-color: #8a8aa8;
+}
+
+.detail-fields {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.15rem 0.75rem;
+  margin: 0.5rem 0;
+}
+
+.detail-fields dt {
+  opacity: 0.6;
+}
+
+.detail-fields dd {
+  margin: 0;
+}
+
+.detail-blocked {
+  color: #ff9f1c;
+  font-weight: bold;
+}
+
+.detail-ended .detail-fields,
+.detail-ended .detail-recent {
+  opacity: 0.6;
+}
+
+.detail-dim {
+  opacity: 0.6;
+}
+
+.detail-recent-title {
+  margin: 0.4rem 0 0.2rem;
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+}
+
+.detail-recent {
+  margin: 0;
+  padding-left: 1.2rem;
+}
+
+.detail-empty {
+  margin: 0;
+  opacity: 0.6;
+}
+
+/* Off-canvas character list (keyboard selection): focusable, visually hidden. */
+.office-characters {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  list-style: none;
+}
+
+/* glanceability US-007: window options in the drawer. */
+.window-settings {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 1.25rem;
+  border-top: 1px solid #34344a;
+  padding-top: 0.6rem;
+  font-size: 0.85rem;
+}
+
+.window-settings h2 {
+  margin: 0;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.window-setting {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
+
+.window-setting-key {
+  opacity: 0.5;
+}
+
+/* Compact window (US-007, QA US-005 m1): a narrower panel (docking: .detail-panel-left). */
+.detail-panel-compact {
+  width: min(12rem, calc(50% - 1rem));
+  font-size: 0.7rem;
+  padding: 0.35rem 0.5rem 0.4rem;
+}
+
+.detail-panel-compact .detail-project {
+  font-size: 0.8rem;
+}
+
+.detail-panel-compact .detail-fields {
+  gap: 0.1rem 0.5rem;
+  margin: 0.35rem 0;
+}
+
+/* Compact panel at scale 1 (QA US-007 m2): one line per recent tool, the tool text cut with an
+   ellipsis and the age kept whole on the right (it used to wrap onto its own line). */
+.detail-panel-compact .detail-recent {
+  padding-left: 0;
+  list-style: none;
+}
+
+.detail-panel-compact .detail-recent li {
+  display: flex;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.detail-panel-compact .detail-recent-tool {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.detail-panel-compact .detail-recent li .detail-dim {
+  flex: 0 0 auto;
+}
+
+.detail-panel-compact .detail-fields dd {
+  min-width: 0;
+}

@@ -1,0 +1,401 @@
+// Code-defined pixel art (ADR-003: no image files). Pure: no DOM.
+// Small props are hand-drawn character maps over one shared palette; repetitive surfaces
+// (floor, walls, shelves, racks) are generated deterministically in code.
+import { HIGHLIGHT, HIGHLIGHT_LIGHT } from './palette'
+
+/** Shared palette: one character per colour. '.' is transparent. */
+export const PALETTE: Readonly<Record<string, string>> = {
+  k: '#1a1424', // outline
+  K: '#2a2036', // deep shadow
+  w: '#5c3427', // dark wood
+  W: '#8f563b', // wood
+  o: '#b8794e', // light wood
+  d: '#d9a066', // desk top
+  D: '#eec39a', // desk highlight
+  g: '#3a3f55', // dark plastic / metal
+  G: '#596080', // plastic / metal
+  h: '#8b93b5', // light metal
+  H: '#cbd2ea', // highlight / paper
+  s: '#1d2b53', // screen (off)
+  S: '#2b3a6e', // screen (off, light) / code background
+  c: '#5fcde4', // screen glow / glass
+  C: '#cbf6ff', // bright glow
+  n: '#2f3157', // chair dark
+  N: '#454a7d', // chair
+  m: '#636aa8', // chair light
+  l: '#2f6b4f', // leaf dark
+  L: '#37946e', // leaf
+  v: '#6abe30', // leaf light
+  p: '#a5472b', // pot
+  P: '#df7126', // pot light
+  r: '#ac3232', // red
+  R: '#d95763', // rose
+  y: '#fbf236', // yellow
+  b: '#5b6ee1', // blue
+  u: '#76428a', // purple
+  U: '#9a5fb0', // light purple
+  e: '#99e550', // LED green
+  t: '#45283c', // dark plum
+  a: HIGHLIGHT, // reserved attention colour (approval marker only)
+  A: HIGHLIGHT_LIGHT // its pulse frame
+}
+
+export const TRANSPARENT = '.'
+
+/** A pixel map: `rows[y][x]` is a palette key or '.' (transparent). */
+export interface Sprite {
+  readonly w: number
+  readonly h: number
+  readonly rows: readonly string[]
+}
+
+export function sprite(rows: string[]): Sprite {
+  const w = rows[0]?.length ?? 0
+  for (const row of rows) {
+    if (row.length !== w) throw new Error(`sprite row width ${row.length} !== ${w}: "${row}"`)
+    for (const ch of row) {
+      if (ch !== TRANSPARENT && !(ch in PALETTE)) throw new Error(`unknown palette key "${ch}"`)
+    }
+  }
+  return { w, h: rows.length, rows }
+}
+
+/**
+ * Approval marker (glanceability US-001): a `!` drawn above a blocked character's head, in the
+ * reserved highlight colour. Two frames alternate every 250 ms (2 Hz pulse): the second one is
+ * lighter (and drawn 1 px higher, see engine/cues.ts), so the marker never vanishes but always
+ * moves.
+ */
+function marker(fill: string): Sprite {
+  return sprite(
+    ['.kkk.', 'k###k', 'k###k', 'k###k', '.k#k.', '.kkk.', '.....', '.kkk.', '.k#k.', '.kkk.'].map(
+      (row) => row.replaceAll('#', fill)
+    )
+  )
+}
+
+export const MARKER_FRAMES: readonly [Sprite, Sprite] = [marker('a'), marker('A')]
+
+/** Monitor seen from the front; `screen` is 5 rows of 8 palette keys. */
+function monitorFront(screen: string[]): Sprite {
+  return sprite([
+    '................',
+    '................',
+    '..kkkkkkkkkkkk..',
+    '..kgggggggggGk..',
+    ...screen.map((row) => `..kg${row}gk..`),
+    '..kggggggggggk..',
+    '..kkkkkkkkkkkk..',
+    '......kGGk......',
+    '......kggk......',
+    '....kkGGGGkk....',
+    '....kggggggk....',
+    '................'
+  ])
+}
+
+export const PC_FRONT_OFF = monitorFront([
+  'sssssssS',
+  'sssssssS',
+  'ssssssss',
+  'ssssssss',
+  'ssssssss'
+])
+
+export const PC_FRONT_ON = monitorFront([
+  'cccSyySS',
+  'ScccccSS',
+  'SSyyScSS',
+  'SccScccS',
+  'SSSSSSSS'
+])
+
+export const PC_BACK = sprite([
+  '................',
+  '................',
+  '..kkkkkkkkkkkk..',
+  '..kGGGGGGGGGGk..',
+  '..kGhhhhhhhhGk..',
+  '..kGGGGGGGGGGk..',
+  '..kGGGGggGGGGk..',
+  '..kGGGGGGGGGGk..',
+  '..kggggggggggk..',
+  '..kggggggggggk..',
+  '..kkkkkkkkkkkk..',
+  '......kGGk......',
+  '......kggk......',
+  '....kkGGGGkk....',
+  '....kggggggk....',
+  '................'
+])
+
+/**
+ * Monitor back of a PC that is on (US-003): a power LED and the screen's glow spilling past the
+ * casing's sides.
+ */
+export const PC_BACK_ON = sprite(
+  PC_BACK.rows.map((row, y) => {
+    let lit = y >= 3 && y <= 9 ? `.c${row.slice(2, 14)}c.` : row
+    if (y === 9) lit = `${lit.slice(0, 11)}e${lit.slice(12)}`
+    return lit
+  })
+)
+
+export const KEYBOARD = sprite(['kkkkkkkkkk', 'khHhHhHhHk', 'kkkkkkkkkk'])
+
+export const PAPERS = sprite(['kkkkkkk.', 'kHHHHHkk', 'khhhhHHk', 'kHHHHHHk', 'kkkkkkkk'])
+
+export const MUG = sprite(['kkkk.', 'kHHkk', 'kRRkk', 'kRRk.', 'kkkk.'])
+
+/** Office chair whose occupant faces down (backrest at the top). */
+export const CHAIR_DOWN = sprite([
+  '................',
+  '....kkkkkkkk....',
+  '....kNmmmmNk....',
+  '....kNNNNNNk....',
+  '....kNNNNNNk....',
+  '....knnnnnnk....',
+  '...kkkkkkkkkk...',
+  '...kNmmmmmmNk...',
+  '...kNNNNNNNNk...',
+  '...knnnnnnnnk...',
+  '...kkkkkkkkkk...',
+  '.......kk.......',
+  '.....kkggkk.....',
+  '....kg.kk.gk....',
+  '....kk....kk....',
+  '................'
+])
+
+/** Office chair whose occupant faces up (backrest towards the viewer). */
+export const CHAIR_UP = sprite([
+  '................',
+  '................',
+  '...kkkkkkkkkk...',
+  '...kNmmmmmmNk...',
+  '...kNNNNNNNNk...',
+  '...knnnnnnnnk...',
+  '...kkkkkkkkkk...',
+  '....kkkkkkkk....',
+  '....kNmmmmNk....',
+  '....kNNNNNNk....',
+  '....kNNNNNNk....',
+  '....knnnnnnk....',
+  '....kkkkkkkk....',
+  '.....kg..gk.....',
+  '....kk....kk....',
+  '................'
+])
+
+/**
+ * Only the backrest of CHAIR_UP (its lower rows, nearest the viewer). Drawn again over a
+ * character seated on that chair so the backrest hides their lower back.
+ */
+export const CHAIR_UP_BACK = sprite(
+  CHAIR_UP.rows.map((row, y) => (y < 7 ? '.'.repeat(row.length) : row))
+)
+
+/** Potted plant, 16 × 22; the pot stands on the bottom of its tile, leaves rise into the tile above. */
+export const PLANT = sprite([
+  '................',
+  '......kk........',
+  '.....kvLk..kk...',
+  '..kk.kLLk.kvvk..',
+  '.kvLk.kLk.kLLk..',
+  '.kLLLkkLkkLLk...',
+  '..kLLLkLkLLlk...',
+  '...klLLLLLlk.kk.',
+  '.kk.klLLLlk.kvLk',
+  'kvLkkklLlkkkLLlk',
+  'kLLLLkklLkLLLlk.',
+  '.klLLLklLLLllk..',
+  '..kllLLlLLlkk...',
+  '...kklllllk.....',
+  '......klk.......',
+  '....kkkkkkkk....',
+  '....kPPPPPPk....',
+  '....kpPPPPpk....',
+  '.....kppppk.....',
+  '.....kppppk.....',
+  '.....kppppk.....',
+  '......kkkk......'
+])
+
+/** Window on the back wall, 32 × 18. */
+export const WINDOW = sprite([
+  'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk',
+  'khhhhhhhhhhhhhhhhhhhhhhhhhhhhhhk',
+  'khkkkkkkkkkkkkkhkkkkkkkkkkkkkkhk',
+  'khkbbbbbCbbbbbkhkbbbbbbbCbbbbkhk',
+  'khkbbbbCbbbbbbkhkbbbbbbCbbbbbkhk',
+  'khkbbbCbbbbbbbkhkbbbbbCbbbbbbkhk',
+  'khkbbCbbbbbbbbkhkbbbbCbbbbbbbkhk',
+  'khkbbbbbbbbbbbkhkbbbbbbbbbbbbkhk',
+  'khkkkkkkkkkkkkkhkkkkkkkkkkkkkkhk',
+  'khkccccccCccckkhkcccccccCccckkhk',
+  'khkcccccCccccckhkccccccCcccccshk',
+  'khkccccCcccccckhkcccccCccccccshk',
+  'khkcccccccccccshkcccccccccccsshk',
+  'khkkkkkkkkkkkkkhkkkkkkkkkkkkkkhk',
+  'khhhhhhhhhhhhhhhhhhhhhhhhhhhhhhk',
+  'kHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHk',
+  'khhhhhhhhhhhhhhhhhhhhhhhhhhhhhhk',
+  'kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk'
+])
+
+/** Wall clock, 10 × 10. */
+export const CLOCK = sprite([
+  '...kkkk...',
+  '.kkHHHHkk.',
+  '.kHHHkHHk.',
+  'kHHHHkHHHk',
+  'kHHHHkHHHk',
+  'kHHHHHkkHk',
+  'kHHHHHHHHk',
+  '.kHHHHHHk.',
+  '.kkHHHHkk.',
+  '...kkkk...'
+])
+
+/** Deterministic pseudo-random sequence (LCG) so generated art is stable across runs. */
+export function seededRandom(seed: number): () => number {
+  let state = seed >>> 0 || 1
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 0x1_0000_0000
+  }
+}
+
+const BOOK_COLOURS = ['r', 'R', 'b', 'v', 'y', 'P', 'u', 'U', 'L', 'c', 'H']
+
+/** Bookshelf against the back wall, `w` px wide × 32 px: three shelves of varied books. */
+export function bookshelf(w: number, seed = 7): Sprite {
+  const random = seededRandom(seed)
+  const grid: string[][] = Array.from({ length: 32 }, () => Array<string>(w).fill('w'))
+  const set = (x: number, y: number, key: string): void => {
+    if (x >= 0 && y >= 0 && x < w && y < 32) grid[y][x] = key
+  }
+  // Inner back panel is darker; boards at the bottom of each compartment.
+  for (let y = 3; y < 30; y++) for (let x = 3; x < w - 3; x++) set(x, y, 'K')
+  const boards = [11, 20, 29]
+  let top = 3
+  for (const board of boards) {
+    let x = 3
+    while (x < w - 4) {
+      const width = 2 + Math.floor(random() * 3)
+      const height = Math.min(board - top, 5 + Math.floor(random() * 4))
+      if (random() < 0.12) {
+        x += width // a gap on the shelf
+        continue
+      }
+      const colour = BOOK_COLOURS[Math.floor(random() * BOOK_COLOURS.length)]
+      for (let bx = x; bx < Math.min(x + width, w - 3); bx++) {
+        for (let by = board - height; by < board; by++) {
+          const edge = bx === x || by === board - height
+          set(bx, by, edge ? 'k' : colour)
+        }
+        // A band near the top of the spine.
+        if (height > 5 && bx !== x) set(bx, board - height + 2, 'H')
+      }
+      x += width
+    }
+    for (let x = 1; x < w - 1; x++) {
+      set(x, board, 'o')
+      set(x, board + 1, 'W')
+    }
+    top = board + 2
+  }
+  // Frame: top cap, sides, outline.
+  for (let x = 0; x < w; x++) {
+    set(x, 0, 'k')
+    set(x, 1, 'o')
+    set(x, 2, 'W')
+    set(x, 31, 'k')
+  }
+  for (let y = 0; y < 32; y++) {
+    set(0, y, 'k')
+    set(w - 1, y, 'k')
+    if (y > 0 && y < 31) {
+      set(1, y, 'o')
+      set(2, y, 'W')
+      set(w - 3, y, 'W')
+      set(w - 2, y, 'w')
+    }
+  }
+  return sprite(grid.map((row) => row.join('')))
+}
+
+const LED_COLOURS = ['e', 'e', 'e', 'y', 'c', 'r']
+
+/** One server-rack cabinet, 16 × 32, with bays of blinkenlights. */
+export function rackCabinet(seed: number): Sprite {
+  const random = seededRandom(seed)
+  const grid: string[][] = Array.from({ length: 32 }, () => Array<string>(16).fill('g'))
+  const set = (x: number, y: number, key: string): void => {
+    if (x >= 0 && y >= 0 && x < 16 && y < 32) grid[y][x] = key
+  }
+  for (let x = 0; x < 16; x++) {
+    set(x, 0, 'k')
+    set(x, 1, 'h')
+    set(x, 2, 'G')
+    set(x, 30, 'K')
+    set(x, 31, 'k')
+  }
+  for (let bay = 0; bay < 8; bay++) {
+    const y = 4 + bay * 3
+    for (let x = 2; x < 14; x++) {
+      set(x, y, 'G')
+      set(x, y + 1, x % 2 === 0 && x > 7 ? 'K' : 'g')
+      set(x, y + 2, 'K')
+    }
+    set(3, y + 1, LED_COLOURS[Math.floor(random() * LED_COLOURS.length)])
+    if (random() < 0.7) set(5, y + 1, LED_COLOURS[Math.floor(random() * LED_COLOURS.length)])
+  }
+  for (let y = 0; y < 32; y++) {
+    set(0, y, 'k')
+    set(15, y, 'k')
+    if (y > 0 && y < 30) {
+      set(1, y, 'G')
+      set(14, y, 'K')
+    }
+  }
+  return sprite(grid.map((row) => row.join('')))
+}
+
+/** Raw colours of the generated surfaces that are not palette sprites. */
+export const SURFACE = {
+  floor: { base: '#9a6a44', light: '#a7764d', dark: '#8a5d3c', seam: '#6e4730' },
+  wall: {
+    cap: '#2b2b3f',
+    capEdge: '#4a4a66',
+    paper: '#56648a',
+    paperStripe: '#5d6c93',
+    highlight: '#8291b4',
+    wainscot: '#3f4a66',
+    panelLine: '#333c55',
+    panelLight: '#4c5878',
+    baseboard: '#262636'
+  },
+  outside: '#141018',
+  mat: { base: '#76428a', edge: '#45283c', stripe: '#9a5fb0' }
+} as const
+
+/** Floor plank tile (16 × 16) as raw colours; `variant` staggers the plank joints. */
+export function floorTile(variant: number): string[][] {
+  const { base, light, dark, seam } = SURFACE.floor
+  const random = seededRandom(101 + variant * 31)
+  const tile: string[][] = []
+  for (let y = 0; y < 16; y++) {
+    const plank = Math.floor(y / 4)
+    const joint = (plank * 5 + variant * 7 + 3) % 16
+    const row: string[] = []
+    for (let x = 0; x < 16; x++) {
+      if (y % 4 === 3) row.push(seam)
+      else if (x === joint) row.push(dark)
+      else if (y % 4 === 0) row.push(light)
+      else row.push(random() < 0.04 ? dark : base)
+    }
+    tile.push(row)
+  }
+  return tile
+}

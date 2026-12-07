@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # The app is macOS-only (Unix socket paths, hook commands run with /usr/bin/curl and sh).
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # postinstall (`install-electron`) downloads the Electron binary; the unit tests do not
+      # launch it, but `npm ci` must succeed.
+      - run: npm ci
+
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run format:check
+      - run: npm test
+
+      # E2E tests (`npm run test:e2e`, `npm run test:package`) are not run here: they launch the
+      # real app and need a logged-in GUI session (window focus, notifications, timing budgets).
+      # Run them locally before a release.

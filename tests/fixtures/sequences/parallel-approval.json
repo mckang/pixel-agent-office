@@ -1,0 +1,170 @@
+{
+  "description": "Two subagents run while the main agent's Task is open; one subagent's Bash needs approval (prompt without agent_id). The other subagent's traffic and stop do not clear the wait; the approved Bash ending does.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT refactor and test"
+      }
+    },
+    {
+      "at": 1000,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Task",
+        "tool_input": {
+          "subagent_type": "general-purpose",
+          "prompt": "SECRET-PROMPT"
+        },
+        "tool_use_id": "toolu_task_1"
+      }
+    },
+    {
+      "at": 1010,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "agent-build",
+        "agent_type": "general-purpose"
+      }
+    },
+    {
+      "at": 1020,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "agent-read",
+        "agent_type": "Explore"
+      }
+    },
+    {
+      "at": 1500,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "agent-read",
+        "agent_type": "Explore",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/work/web-shop/src/a.ts"
+        },
+        "tool_use_id": "toolu_read_a"
+      }
+    },
+    {
+      "at": 1600,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "agent-build",
+        "agent_type": "general-purpose",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "npm test SECRET-ARG"
+        },
+        "tool_use_id": "toolu_bash_test"
+      }
+    },
+    {
+      "at": 1700,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "waiting-approval"
+    },
+    {
+      "at": 1800,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "agent-read",
+        "agent_type": "Explore",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/work/web-shop/src/a.ts"
+        },
+        "tool_response": {
+          "content": "SECRET-OUTPUT"
+        },
+        "tool_use_id": "toolu_read_a"
+      }
+    },
+    {
+      "at": 1900,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "agent-read",
+        "agent_type": "Explore",
+        "tool_name": "Grep",
+        "tool_input": {
+          "pattern": "SECRET-PATTERN",
+          "path": "src"
+        },
+        "tool_use_id": "toolu_grep_b"
+      }
+    },
+    {
+      "at": 2000,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "agent-read",
+        "agent_type": "Explore"
+      }
+    },
+    {
+      "checkpoint": "others-busy"
+    },
+    {
+      "at": 30000,
+      "event": {
+        "session_id": "sess-parallel-approval",
+        "cwd": "/Users/dev/work/web-shop",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "agent-build",
+        "agent_type": "general-purpose",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "npm test SECRET-ARG"
+        },
+        "tool_response": {
+          "stdout": "SECRET-OUTPUT"
+        },
+        "tool_use_id": "toolu_bash_test"
+      }
+    },
+    {
+      "checkpoint": "approved"
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "description": "A main-agent-only session: start, one prompt, two tools, stop, end.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-main-only",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-work-acme-api/sess-main-only.jsonl",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "SessionStart",
+        "source": "startup"
+      }
+    },
+    { "checkpoint": "started" },
+    {
+      "at": 2000,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT fix the invoice rounding"
+      }
+    },
+    {
+      "at": 3000,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/acme-api/src/billing/invoice.ts" },
+        "tool_use_id": "toolu_main_read"
+      }
+    },
+    { "checkpoint": "reading" },
+    {
+      "at": 3200,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/acme-api/src/billing/invoice.ts" },
+        "tool_response": { "content": "SECRET-OUTPUT" },
+        "tool_use_id": "toolu_main_read"
+      }
+    },
+    { "checkpoint": "read-done" },
+    {
+      "at": 5000,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm test -- billing" },
+        "tool_use_id": "toolu_main_bash"
+      }
+    },
+    {
+      "at": 9000,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUseFailure",
+        "tool_name": "Bash",
+        "tool_input": { "command": "npm test -- billing" },
+        "error": "SECRET-OUTPUT 1 failed",
+        "tool_use_id": "toolu_main_bash"
+      }
+    },
+    {
+      "at": 9500,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    { "checkpoint": "stopped" },
+    {
+      "at": 20000,
+      "event": {
+        "session_id": "sess-main-only",
+        "cwd": "/Users/dev/work/acme-api",
+        "permission_mode": "default",
+        "hook_event_name": "SessionEnd",
+        "reason": "prompt_input_exit"
+      }
+    },
+    { "checkpoint": "ended" }
+  ]
+}

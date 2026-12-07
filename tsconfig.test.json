@@ -1,0 +1,10 @@
+{
+  "extends": "@electron-toolkit/tsconfig/tsconfig.node.json",
+  "include": ["vitest.config.ts", "playwright.config.ts",
+    "playwright.package.config.ts", "tests/**/*", "e2e/**/*"],
+  "compilerOptions": {
+    "composite": true,
+    "noImplicitAny": true,
+    "lib": ["ESNext", "DOM"]
+  }
+}

@@ -1,0 +1,100 @@
+{
+  "description": "PostToolUse before its PreToolUse, duplicated PostToolUse, a stray SubagentStop, an unknown event and a SessionEnd for an unknown session.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "SessionStart",
+        "source": "resume"
+      }
+    },
+    {
+      "at": 1000,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/api/a.ts" },
+        "tool_use_id": "toolu_early"
+      }
+    },
+    { "checkpoint": "post-before-pre" },
+    {
+      "at": 2000,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/api/b.ts" },
+        "tool_use_id": "toolu_b"
+      }
+    },
+    {
+      "at": 2500,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/api/a.ts" },
+        "tool_use_id": "toolu_other"
+      }
+    },
+    { "checkpoint": "other-post-ignored" },
+    {
+      "at": 3000,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/api/b.ts" },
+        "tool_use_id": "toolu_b"
+      }
+    },
+    {
+      "at": 3001,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Read",
+        "tool_input": { "file_path": "/Users/dev/work/api/b.ts" },
+        "tool_use_id": "toolu_b"
+      }
+    },
+    {
+      "at": 3500,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "agent-never-started",
+        "agent_type": "Explore"
+      }
+    },
+    {
+      "at": 3600,
+      "event": {
+        "session_id": "sess-dup",
+        "cwd": "/Users/dev/work/api",
+        "hook_event_name": "PreCompact",
+        "trigger": "auto"
+      }
+    },
+    {
+      "at": 3700,
+      "event": {
+        "session_id": "sess-unknown",
+        "cwd": "/Users/dev/work/other",
+        "hook_event_name": "SessionEnd",
+        "reason": "other"
+      }
+    },
+    { "checkpoint": "after-duplicates" }
+  ]
+}

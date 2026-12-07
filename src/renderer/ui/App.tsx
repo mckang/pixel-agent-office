@@ -1,0 +1,102 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { DebugLog } from './DebugLog'
+import { DetailPanel } from './DetailPanel'
+import { Drawer, DRAWER_ID } from './Drawer'
+import { HooksPanel } from './HooksPanel'
+import { OfficeView } from './OfficeView'
+import { SessionsPanel } from './SessionsPanel'
+import { StatusBar } from './StatusBar'
+import { WindowSettings } from './WindowSettings'
+import { drawerKeyAction } from './drawerModel'
+import { usePrefs } from './prefs'
+import { targetsHidden } from './prefsModel'
+import { applySelectRequest, selection } from './selection'
+
+export function App(): React.JSX.Element {
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const openRef = useRef(false)
+  const toggleRef = useRef<HTMLButtonElement>(null)
+
+  const setOpen = useCallback((open: boolean) => {
+    if (!open && openRef.current) {
+      // Focus inside the drawer would be left on a hidden element: move it to the toggle.
+      const drawer = document.getElementById(DRAWER_ID)
+      if (drawer && drawer.contains(document.activeElement)) toggleRef.current?.focus()
+    }
+    openRef.current = open
+    setDrawerOpen(open)
+  }, [])
+
+  const closeDrawer = useCallback(() => setOpen(false), [setOpen])
+
+  // Compact window (US-007 AC2): office only, so the drawer closes when compact turns on. The
+  // first value seen is the starting state, not a transition (QA US-007 m3: starting compact
+  // must not close a drawer opened before the next prefs push).
+  const prefs = usePrefs()
+  const compact = prefs?.compact === true
+  const hideTargets = targetsHidden(prefs)
+  const wasCompact = useRef<boolean | undefined>(undefined)
+  useEffect(() => {
+    if (!prefs) return
+    if (prefs.compact && wasCompact.current === false) setOpen(false)
+    wasCompact.current = prefs.compact
+  }, [prefs, setOpen])
+
+  // Tray / notification clicks select a session (glanceability US-003 AC3).
+  useEffect(
+    () => window.pixelOffice.onSelectSession((request) => applySelectRequest(selection, request)),
+    []
+  )
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const action = drawerKeyAction(event)
+      if (action === 'toggle') {
+        event.preventDefault()
+        setOpen(!openRef.current)
+      } else if (action === 'close' && !event.defaultPrevented) {
+        // A panel that handled Escape itself (e.g. cancelled the Hooks preview) prevents default.
+        // The drawer closes first; with it closed, Escape clears the selected character (US-005).
+        if (openRef.current) setOpen(false)
+        else selection.clear()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [setOpen])
+
+  return (
+    <main className="app">
+      <div className="stage">
+        <OfficeView obstacleRef={toggleRef} hideTargets={hideTargets} />
+        <DetailPanel compact={compact} hideTargets={hideTargets} />
+        <Drawer open={drawerOpen}>
+          {/* The drawer covers a right-docked detail panel: a row click closes it. */}
+          <SessionsPanel
+            onSessionSelected={closeDrawer}
+            visible={drawerOpen}
+            hideTargets={hideTargets}
+          />
+          <WindowSettings />
+          <HooksPanel />
+          <DebugLog hideTargets={hideTargets} />
+        </Drawer>
+        <button
+          ref={toggleRef}
+          type="button"
+          className="drawer-toggle"
+          aria-label="Toggle panels"
+          title="Panels (⌘\)"
+          aria-expanded={drawerOpen}
+          aria-controls={DRAWER_ID}
+          onClick={() => setOpen(!openRef.current)}
+        >
+          ≡
+        </button>
+      </div>
+      <footer className="status-bar">
+        <StatusBar />
+      </footer>
+    </main>
+  )
+}

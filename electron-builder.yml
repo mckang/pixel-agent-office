@@ -1,0 +1,35 @@
+# Local, unsigned macOS build (ADR-000 §7). `npm run package` builds `out/` first.
+appId: local.pixel-office
+productName: Pixel Office
+directories:
+  output: dist
+  buildResources: build
+# Only the built bundles; package.json is always added. No runtime dependencies to ship.
+files:
+  - out/**/*
+  - '!**/*.map'
+asar: true
+npmRebuild: false
+mac:
+  category: public.app-category.developer-tools
+  target:
+    - dmg
+    - dir
+  # Unsigned local build: no Developer ID, no notarization.
+  identity: null
+  notarize: false
+dmg:
+  writeUpdateInfo: false
+# Security US001-L3. Flipped right after packing; `resetAdHocDarwinSignature` re-applies the
+# ad-hoc signature that flipping invalidates (required to launch on Apple Silicon).
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
+  enableCookieEncryption: true
+  # Security US004-L1: the renderer is served from app://pixel-office (ADR-003 §6), not file://.
+  grantFileProtocolExtraPrivileges: false
+  resetAdHocDarwinSignature: true
+publish: null

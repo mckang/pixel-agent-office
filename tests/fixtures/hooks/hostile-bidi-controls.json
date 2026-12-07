@@ -1,0 +1,13 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "s\u202e-bidi\u200d\u0000\u001b[31m",
+  "cwd": "/Users/dev/work/ac\u202eme\u2066\u200b-api\u0085",
+  "agent_id": "a\u0007gent\u009b1",
+  "agent_type": "rev\u200fiewer\ufeff",
+  "tool_name": "Ed\u202dit",
+  "tool_use_id": "toolu_\u2028x",
+  "tool_input": {
+    "file_path": "/tmp/in\u202evoice\u0000.ts\n\t  evil"
+  },
+  "permission_mode": "defa\u0000ult"
+}

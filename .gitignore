@@ -1,0 +1,34 @@
+# 10x harness runtime (written by hooks / the user, never shared)
+.10x/.runtime/
+.10x/.override
+
+# browser evidence (screenshots, flow scripts) — large, regenerated per run
+.10x/evidence/*
+!.10x/evidence/.gitkeep
+.e2e-evidence/
+.playwright-mcp/
+
+# personal Claude Code overrides
+.claude/settings.local.json
+CLAUDE.local.md
+
+.env
+.env.*
+!.env.example
+
+# Node / build output
+node_modules/
+out/
+dist/
+.eslintcache
+*.tsbuildinfo
+*.log*
+.DS_Store
+
+# test output
+test-results/
+playwright-report/
+blob-report/
+
+# 10x workflow state (kept local, not published)
+.10x/

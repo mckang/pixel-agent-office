@@ -1,0 +1,83 @@
+// The OfficeState sent to the renderer on `pixel:state` / `pixel:get-state` (event-ingest US-006
+// AC1). Built field by field from the reducer's state, so only known, already-sanitized fields
+// cross IPC, as plain objects: the reducer's null-prototype records become ordinary objects
+// whose keys are created with `Object.fromEntries` (an id such as "__proto__" stays an own key
+// and never sets a prototype). Electron-free.
+import type {
+  AgentActivity,
+  AgentState,
+  ApprovalScope,
+  OfficeState,
+  SessionState,
+  ToolRef
+} from '../../shared/types'
+
+function activitySnapshot(activity: AgentActivity): AgentActivity {
+  const out: AgentActivity = { tool: activity.tool, since: activity.since }
+  if (activity.target !== undefined) out.target = activity.target
+  if (activity.toolUseId !== undefined) out.toolUseId = activity.toolUseId
+  return out
+}
+
+function agentSnapshot(agent: AgentState): AgentState {
+  const out: AgentState = {
+    id: agent.id,
+    type: agent.type,
+    isMain: agent.isMain,
+    startedAt: agent.startedAt
+  }
+  if (agent.activities) out.activities = agent.activities.map(activitySnapshot)
+  if (agent.done !== undefined) out.done = agent.done
+  return out
+}
+
+function toolRefSnapshot(ref: ToolRef): ToolRef {
+  const out: ToolRef = { agentId: ref.agentId, tool: ref.tool }
+  if (ref.toolUseId !== undefined) out.toolUseId = ref.toolUseId
+  return out
+}
+
+function approvalSnapshot(scope: ApprovalScope): ApprovalScope {
+  const out: ApprovalScope = {
+    agentIds: [...scope.agentIds],
+    tools: scope.tools.map(toolRefSnapshot)
+  }
+  if (scope.orphaned) out.orphaned = true
+  return out
+}
+
+function sessionSnapshot(session: SessionState, muted: boolean): SessionState {
+  const out: SessionState = {
+    id: session.id,
+    project: session.project,
+    status: session.status,
+    agents: Object.fromEntries(
+      Object.keys(session.agents).map((key) => [key, agentSnapshot(session.agents[key])])
+    ),
+    lastEventAt: session.lastEventAt
+  }
+  if (session.waiting) out.waiting = session.waiting
+  if (session.approval) out.approval = approvalSnapshot(session.approval)
+  if (session.waitingSince !== undefined) out.waitingSince = session.waitingSince
+  if (muted) out.muted = true
+  return out
+}
+
+/**
+ * A plain-data copy of `state` holding only the fields of the shared types. `isMuted` marks
+ * sessions whose notifications are muted (runtime mute store, glanceability US-004).
+ */
+export function toSnapshot(
+  state: OfficeState,
+  isMuted: (sessionId: string) => boolean = () => false
+): OfficeState {
+  return {
+    sessions: Object.fromEntries(
+      Object.keys(state.sessions).map((key) => [
+        key,
+        sessionSnapshot(state.sessions[key], isMuted(key))
+      ])
+    ),
+    updatedAt: state.updatedAt
+  }
+}

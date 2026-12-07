@@ -1,0 +1,328 @@
+{
+  "description": "Mirrors a real `claude -p` run (Claude Code 2.1.336, US-008 T1, 2026-12-04): two parallel general-purpose subagents spawned with the `Agent` tool each Read a file while the main agent runs Glob. Event order and relative timing as captured; payloads synthetic.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+        "model": "claude-sonnet-4-6"
+      }
+    },
+    {
+      "at": 3000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT use two subagents to read math.ts and greet.ts"
+      }
+    },
+    {
+      "at": 5000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "Read math.ts",
+          "prompt": "SECRET-PROMPT read math.ts and summarize it",
+          "subagent_type": "general-purpose"
+        },
+        "tool_use_id": "toolu_01AgentMath"
+      }
+    },
+    {
+      "at": 5050,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "a4d2c7e9b1f30586",
+        "agent_type": "general-purpose"
+      }
+    },
+    {
+      "at": 6000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "Read greet.ts",
+          "prompt": "SECRET-PROMPT read greet.ts and summarize it",
+          "subagent_type": "general-purpose"
+        },
+        "tool_use_id": "toolu_01AgentGreet"
+      }
+    },
+    {
+      "at": 6050,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SubagentStart",
+        "agent_id": "a91f6b03c5e8d274",
+        "agent_type": "general-purpose"
+      }
+    },
+    {
+      "checkpoint": "agents-started"
+    },
+    {
+      "at": 6200,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "a4d2c7e9b1f30586",
+        "agent_type": "general-purpose",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/demo-proj/math.ts"
+        },
+        "tool_use_id": "toolu_01ReadMath"
+      }
+    },
+    {
+      "checkpoint": "subagent-reading"
+    },
+    {
+      "at": 6300,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "a4d2c7e9b1f30586",
+        "agent_type": "general-purpose",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/demo-proj/math.ts"
+        },
+        "tool_response": {
+          "type": "text",
+          "file": {
+            "filePath": "/Users/dev/demo-proj/math.ts",
+            "content": "SECRET-OUTPUT"
+          }
+        },
+        "tool_use_id": "toolu_01ReadMath"
+      }
+    },
+    {
+      "at": 6400,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "**/*.ts"
+        },
+        "tool_use_id": "toolu_01GlobTs"
+      }
+    },
+    {
+      "checkpoint": "main-parallel"
+    },
+    {
+      "at": 6500,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Glob",
+        "tool_input": {
+          "pattern": "**/*.ts"
+        },
+        "tool_response": {
+          "filenames": ["SECRET-OUTPUT"]
+        },
+        "tool_use_id": "toolu_01GlobTs"
+      }
+    },
+    {
+      "at": 7000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PreToolUse",
+        "agent_id": "a91f6b03c5e8d274",
+        "agent_type": "general-purpose",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/demo-proj/greet.ts"
+        },
+        "tool_use_id": "toolu_01ReadGreet"
+      }
+    },
+    {
+      "at": 7100,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "a4d2c7e9b1f30586",
+        "agent_type": "general-purpose",
+        "stop_hook_active": false,
+        "agent_transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73/subagents/agent-a4d2c7e9b1f30586.jsonl",
+        "last_assistant_message": "SECRET-MESSAGE math.ts summary"
+      }
+    },
+    {
+      "checkpoint": "math-agent-stopped"
+    },
+    {
+      "at": 7200,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "Read math.ts",
+          "prompt": "SECRET-PROMPT read math.ts and summarize it",
+          "subagent_type": "general-purpose"
+        },
+        "tool_response": {
+          "content": [
+            {
+              "type": "text",
+              "text": "SECRET-OUTPUT"
+            }
+          ]
+        },
+        "tool_use_id": "toolu_01AgentMath"
+      }
+    },
+    {
+      "at": 7300,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PostToolUse",
+        "agent_id": "a91f6b03c5e8d274",
+        "agent_type": "general-purpose",
+        "tool_name": "Read",
+        "tool_input": {
+          "file_path": "/Users/dev/demo-proj/greet.ts"
+        },
+        "tool_response": {
+          "type": "text",
+          "file": {
+            "filePath": "/Users/dev/demo-proj/greet.ts",
+            "content": "SECRET-OUTPUT"
+          }
+        },
+        "tool_use_id": "toolu_01ReadGreet"
+      }
+    },
+    {
+      "checkpoint": "math-agent-returned"
+    },
+    {
+      "at": 9000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SubagentStop",
+        "agent_id": "a91f6b03c5e8d274",
+        "agent_type": "general-purpose",
+        "stop_hook_active": false,
+        "agent_transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73/subagents/agent-a91f6b03c5e8d274.jsonl",
+        "last_assistant_message": "SECRET-MESSAGE greet.ts summary"
+      }
+    },
+    {
+      "at": 9100,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Agent",
+        "tool_input": {
+          "description": "Read greet.ts",
+          "prompt": "SECRET-PROMPT read greet.ts and summarize it",
+          "subagent_type": "general-purpose"
+        },
+        "tool_response": {
+          "content": [
+            {
+              "type": "text",
+              "text": "SECRET-OUTPUT"
+            }
+          ]
+        },
+        "tool_use_id": "toolu_01AgentGreet"
+      }
+    },
+    {
+      "checkpoint": "all-agents-returned"
+    },
+    {
+      "at": 11000,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "SECRET-MESSAGE Done."
+      }
+    },
+    {
+      "checkpoint": "stopped"
+    },
+    {
+      "at": 11100,
+      "event": {
+        "session_id": "3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/3c9e1f52-7a4b-4d8e-b0c6-2f5a9d1e8b73.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "SessionEnd",
+        "reason": "other"
+      }
+    },
+    {
+      "checkpoint": "ended"
+    }
+  ]
+}

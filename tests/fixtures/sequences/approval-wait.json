@@ -1,0 +1,86 @@
+{
+  "description": "Claude asks for tool approval, the user approves; later Claude waits for a new prompt.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT deploy staging"
+      }
+    },
+    {
+      "at": 1000,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "terraform apply -auto-approve SECRET-ARG" },
+        "tool_use_id": "toolu_bash_apply"
+      }
+    },
+    {
+      "at": 1100,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    { "checkpoint": "waiting-approval" },
+    {
+      "at": 40000,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "PostToolUse",
+        "tool_name": "Bash",
+        "tool_input": { "command": "terraform apply -auto-approve SECRET-ARG" },
+        "tool_response": { "stdout": "SECRET-OUTPUT" },
+        "tool_use_id": "toolu_bash_apply"
+      }
+    },
+    { "checkpoint": "approved" },
+    {
+      "at": 41000,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false
+      }
+    },
+    {
+      "at": 101000,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude is waiting for your input",
+        "notification_type": "idle_prompt"
+      }
+    },
+    { "checkpoint": "waiting-input" },
+    {
+      "at": 120000,
+      "event": {
+        "session_id": "sess-approval",
+        "cwd": "/Users/dev/work/infra",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT thanks, now prod"
+      }
+    },
+    { "checkpoint": "prompted" }
+  ]
+}

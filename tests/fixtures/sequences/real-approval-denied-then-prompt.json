@@ -1,0 +1,72 @@
+{
+  "description": "Variant of real-approval-denied (US-008 T1): after the Esc the user submits a new prompt instead of quitting; that turn ends with Stop. Timing up to the prompt as captured; the continuation is synthetic.",
+  "steps": [
+    {
+      "at": 0,
+      "event": {
+        "session_id": "5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "for f in *.ts; do wc -l \"$f\"; done",
+          "description": "Count lines in each TypeScript file"
+        },
+        "tool_use_id": "toolu_01BashDenied2"
+      }
+    },
+    {
+      "at": 6000,
+      "event": {
+        "session_id": "5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Notification",
+        "message": "SECRET-MESSAGE Claude needs your permission to use Bash",
+        "notification_type": "permission_prompt"
+      }
+    },
+    {
+      "checkpoint": "waiting-approval"
+    },
+    {
+      "tick": true,
+      "at": 30000
+    },
+    {
+      "checkpoint": "denied-still-waiting"
+    },
+    {
+      "at": 35000,
+      "event": {
+        "session_id": "5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "UserPromptSubmit",
+        "prompt": "SECRET-PROMPT just list the files instead"
+      }
+    },
+    {
+      "checkpoint": "prompted"
+    },
+    {
+      "at": 41000,
+      "event": {
+        "session_id": "5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26",
+        "transcript_path": "/Users/dev/.claude/projects/-Users-dev-demo-proj/5f8b0e3a-2c6d-4b71-a9e4-0d3c7f1b8e26.jsonl",
+        "cwd": "/Users/dev/demo-proj",
+        "permission_mode": "default",
+        "hook_event_name": "Stop",
+        "stop_hook_active": false,
+        "last_assistant_message": "SECRET-MESSAGE Done."
+      }
+    },
+    {
+      "checkpoint": "stopped"
+    }
+  ]
+}

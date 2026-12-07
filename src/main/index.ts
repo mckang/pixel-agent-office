@@ -1,0 +1,724 @@
+import { app, BrowserWindow, Menu, protocol, screen, session } from 'electron'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  INSTRUMENT_ARG_PREFIX,
+  VERSION_ARG_PREFIX,
+  type OfficeState,
+  type ServerStatus,
+  type TokenRegenReason
+} from '../shared/types'
+import { appMenuTemplate, MENU_IDS } from './appMenu'
+import { APP_INDEX_URL, APP_SCHEME, createAppProtocolHandler } from './appProtocol'
+import { alreadyRunningMessage, resolveLogsDir, resolvePort, resolveUserDataDir } from './config'
+import { instrumentArg, instrumentationFor } from './demo/gate'
+import { startDemoScenario } from './demo/scenario'
+import { EventBus } from './eventBus'
+import { resolveClaudeSettingsPath, SETTINGS_PATH_ENV } from './hooks/installer'
+import { createHooksService } from './hooks/service'
+import { registerIpc } from './ipc'
+import { createIngestCounters, type IngestCounters } from './counters'
+import { createFileSink, createLogger, formatLogLine } from './logger'
+import { createMuteStore, type MuteStore } from './mutes'
+import {
+  createNotificationHealth,
+  createNotificationRecorder,
+  createNotifier,
+  isNotificationFailureReason,
+  type NotificationContent,
+  type NotificationHealth,
+  type NotificationRecorder
+} from './notify'
+import { createElectronNotificationSink } from './notifyView'
+import { createPrefsStore, type PrefsStore } from './prefs'
+import { describeError, logProcessErrors } from './processErrors'
+import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
+import {
+  createConsoleErrorForwarder,
+  LOAD_FAILED_MESSAGE,
+  loadFailure,
+  type ConsoleErrorForwarder
+} from './rendererHealth'
+import { isAllowedNavigation, loopbackDevServerUrl } from './security'
+import { combineStatus, createEventServer, type EventServer } from './server'
+import { prepareSocketPath } from './socketPath'
+import { createStateStore, STATE_PUSH_INTERVAL_MS } from './state/store'
+import { loadToken, TOKEN_FILE_NAME, TokenPathError } from './token'
+import { createTrayController, type TrayAction, type TrayController } from './tray'
+import { createElectronTrayView, type ElectronTrayView, type TrayProbe } from './trayView'
+import { minimumWindowSize } from './windowSize'
+import {
+  createWindowState,
+  DEFAULT_WINDOW_SIZE,
+  type DisplayInfo,
+  type ManagedWindow,
+  type Rect,
+  type WindowStateController
+} from './windowState'
+
+const APP_TITLE = 'Pixel Office'
+/** Upper bound for closing the event server on quit. */
+const STOP_TIMEOUT_MS = 2_000
+/** Bundled renderer served as `app://pixel-office/` (inside app.asar when packaged). */
+const rendererRoot = join(import.meta.dirname, '../renderer')
+const preloadScript = join(import.meta.dirname, '../preload/index.cjs')
+
+// Sandbox every renderer by default (security US001-L3), including any future window that
+// forgets `sandbox: true`. Must be called before the app is ready.
+app.enableSandbox()
+
+// `app://pixel-office` replaces file:// for the bundled renderer (ADR-003 §6, security
+// US001-L2): a standard, secure origin so CSP 'self' means just the app. Before ready.
+protocol.registerSchemesAsPrivileged([
+  { scheme: APP_SCHEME, privileges: { standard: true, secure: true } }
+])
+
+// Must run before `app` is ready (and before the single-instance lock, which is keyed on
+// userData) so every userData consumer sees the override. Unpackaged runs get their own
+// "Pixel Office (dev)" dir so they never collide with an installed build (US-005).
+const userDataDir = resolveUserDataDir(process.env, {
+  isPackaged: app.isPackaged,
+  appDataDir: app.getPath('appData')
+})
+if (userDataDir) app.setPath('userData', userDataDir)
+
+// One instance per userData dir (Electron keys the lock on it, so this runs after the
+// override above): a second instance would race the first for the token file and the port.
+const primaryInstance = app.requestSingleInstanceLock()
+
+// Rotating main.log (maintenance US-001 AC1), opened by the primary instance only so two
+// processes never rotate the same file. Failures leave console-only logging (AC4).
+const logFile = primaryInstance
+  ? createFileSink({
+      dir: resolveLogsDir(process.env, {
+        isPackaged: app.isPackaged,
+        userDataDir: app.getPath('userData'),
+        defaultLogsDir: () => app.getPath('logs')
+      })
+    })
+  : undefined
+const logger = createLogger({ scope: 'main', file: logFile })
+// Dev/test only (ADR-003 §7): demo scenario, perf stats and the E2E scene summary. All off in a
+// packaged build unless PIXEL_OFFICE_USER_DATA isolates the run.
+const instrumentation = instrumentationFor(process.env, app.isPackaged)
+const instrumentFlag = instrumentArg(instrumentation)
+/**
+ * Set once quitting starts (Cmd+Q, tray Quit, `app.quit()`): a renderer that goes away then is
+ * not reloaded, and closing the window really closes it instead of hiding it to the tray.
+ */
+let quitting = false
+/** Kept at module level so the Tray is never garbage-collected. */
+let trayView: ElectronTrayView | undefined
+/**
+ * The app menu and the default menu it replaced, both kept alive for the whole run: letting the
+ * replaced default menu be garbage-collected crashed the main process (SIGSEGV) under E2E load.
+ */
+const appMenus: Menu[] = []
+
+/**
+ * Dev server URL under `electron-vite dev` only. `import.meta.env.DEV` is a build-time
+ * constant, so production bundles drop this branch and ignore the variable entirely.
+ */
+function devServerUrl(): string | undefined {
+  if (!import.meta.env.DEV || app.isPackaged) return undefined
+  return loopbackDevServerUrl(process.env['ELECTRON_RENDERER_URL'])
+}
+
+function appUrl(): string {
+  return devServerUrl() ?? APP_INDEX_URL
+}
+
+/** Serves the bundled renderer on `app://pixel-office` (production only; dev uses the dev server). */
+function registerAppProtocol(): void {
+  if (devServerUrl()) return
+  protocol.handle(
+    APP_SCHEME,
+    createAppProtocolHandler({
+      root: rendererRoot,
+      logger: createLogger({ scope: 'app-protocol', file: logFile })
+    })
+  )
+}
+
+function hardenWebContents(): void {
+  app.on('web-contents-created', (_event, contents) => {
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedNavigation(url, appUrl())) event.preventDefault()
+    })
+  })
+}
+
+/** The app needs no web permissions (camera, notifications, ...): deny every request and check. */
+function denyAllPermissions(): void {
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) =>
+    callback(false)
+  )
+  session.defaultSession.setPermissionCheckHandler(() => false)
+}
+
+/**
+ * A crashed renderer is logged and its page reloaded once; a second crash within 10 s is not
+ * reloaded again (loop guard): the title and the status line say so instead (US-001 AC3).
+ */
+function watchRendererCrashes(win: BrowserWindow, onGaveUp: () => void): void {
+  const guard = createCrashGuard()
+  win.webContents.on('render-process-gone', (_event, details) => {
+    logger.error('renderer process gone', { reason: details.reason, exitCode: details.exitCode })
+    if (quitting || win.isDestroyed()) return
+    if (guard.onCrash() === 'reload') {
+      logger.warn('reloading the window after a renderer crash')
+      win.webContents.reload()
+      return
+    }
+    logger.error('renderer crashed again within 10 s; not reloading')
+    win.setTitle(`${APP_TITLE} — ${RENDERER_GAVE_UP_MESSAGE}`)
+    onGaveUp()
+  })
+}
+
+/**
+ * Renderer failures that leave no crash (maintenance US-002): console errors (forwarded,
+ * rate-limited), hangs, and a main frame that failed to load (title says so).
+ */
+function watchWindowHealth(win: BrowserWindow, consoleErrors: ConsoleErrorForwarder): void {
+  // Electron 45: the event itself carries the details (the positional args are deprecated).
+  win.webContents.on('console-message', (event) => {
+    consoleErrors.onConsoleMessage(event.level, event.message)
+  })
+  win.on('unresponsive', () => logger.warn('window unresponsive'))
+  win.on('responsive', () => logger.info('window responsive again'))
+  win.webContents.on('did-fail-load', (_event, code, _description, url, isMainFrame) => {
+    const failure = loadFailure(code, url, isMainFrame)
+    if (!failure) return
+    logger.error('window failed to load', failure)
+    if (!win.isDestroyed()) win.setTitle(`${APP_TITLE} — ${LOAD_FAILED_MESSAGE}`)
+  })
+}
+
+function createWindow(
+  onRendererGaveUp: () => void,
+  consoleErrors: ConsoleErrorForwarder,
+  windowState: WindowStateController
+): BrowserWindow {
+  // Saved position / size (the compact rect while compact), clamped to a visible display.
+  const bounds = windowState.initialBounds()
+  const win = new BrowserWindow({
+    title: APP_TITLE,
+    width: bounds?.width ?? DEFAULT_WINDOW_SIZE.width,
+    height: bounds?.height ?? DEFAULT_WINDOW_SIZE.height,
+    ...(bounds && { x: bounds.x, y: bounds.y }),
+    show: false,
+    backgroundColor: '#1b1b24',
+    webPreferences: {
+      preload: preloadScript,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      additionalArguments: [
+        `${VERSION_ARG_PREFIX}${app.getVersion()}`,
+        ...(instrumentFlag ? [`${INSTRUMENT_ARG_PREFIX}${instrumentFlag}`] : [])
+      ]
+    }
+  })
+
+  // Never smaller than the room at scale 1 plus the status bar (content size, not frame).
+  const [minWidth, minHeight] = minimumWindowSize(
+    win.getSize() as [number, number],
+    win.getContentSize() as [number, number]
+  )
+  win.setMinimumSize(minWidth, minHeight)
+
+  // Always on top, compact and bounds saving (US-007) follow the preferences from here on.
+  windowState.attach(managedWindow(win), { width: minWidth, height: minHeight })
+  // Hide-to-tray (ADR-004 §5): the red button / Cmd+W hides the window, the app keeps running
+  // in the menu bar and hooks keep posting. Only a real quit closes it.
+  win.on('close', (event) => {
+    if (quitting) return
+    event.preventDefault()
+    win.hide()
+  })
+
+  win.once('ready-to-show', () => win.show())
+  watchRendererCrashes(win, onRendererGaveUp)
+  watchWindowHealth(win, consoleErrors)
+
+  void win.loadURL(appUrl())
+
+  return win
+}
+
+/**
+ * Loads the token, prepares the socket path and starts the local event server (TCP + Unix
+ * socket). Never rejects: any failure becomes an error status so the window still opens and
+ * can show it (US-002 AC7, event-ingest US-001 AC7).
+ */
+async function startEventServer(
+  bus: EventBus,
+  counters: IngestCounters,
+  onTokenRegenerated: (reason: TokenRegenReason) => void
+): Promise<{
+  server?: EventServer
+  status: ServerStatus
+}> {
+  const { port, warning } = resolvePort(process.env)
+  if (warning) logger.warn(warning)
+  const userData = app.getPath('userData')
+  const socket = prepareSocketPath(userData, { tmpDir: tmpdir(), uid: process.getuid?.() ?? -1 })
+  // Path only (AC4): the user must be able to see which socket the hooks should use.
+  if (socket.error) {
+    logger.error('event socket not started', { path: socket.path, message: socket.error })
+  } else {
+    const label = socket.fallback
+      ? 'event socket path (userData path too long)'
+      : 'event socket path'
+    logger.info(label, { path: socket.path })
+  }
+  const socketError = socket.error
+    ? ({
+        state: 'error',
+        code: 'SOCKET_DIR',
+        path: socket.path,
+        message: `socket not started: ${socket.error}`
+      } as const)
+    : undefined
+
+  let token: string
+  try {
+    const loaded = loadToken(userData)
+    token = loaded.token
+    if (loaded.regenerated) {
+      // Reason only, never the value (SRE G4). Hooks read the file per run and keep working;
+      // anything holding the old value (manual curl, scripts) now gets 401.
+      logger.warn('new auth token written; clients holding an old token get 401', {
+        reason: loaded.regenerated
+      })
+      onTokenRegenerated(loaded.regenerated)
+    }
+  } catch (error) {
+    const message = `cannot load auth token: ${error instanceof Error ? error.message : String(error)}`
+    // A directory etc. at the token path (QA-US007-F3): left untouched, server not started.
+    const reason = error instanceof TokenPathError ? { reason: error.reason } : {}
+    logger.error('event server not started', { message, ...reason })
+    return {
+      status: combineStatus(
+        { state: 'error', code: 'TOKEN', port, message },
+        { state: 'error', code: 'TOKEN', path: socket.path, message: 'socket not started' }
+      )
+    }
+  }
+  const server = createEventServer({
+    host: '127.0.0.1',
+    port,
+    socketPath: socketError ? undefined : socket.path,
+    token,
+    version: app.getVersion(),
+    onEvent: (event) => bus.emit('event', event),
+    onResponse: counters.record,
+    logger: createLogger({ scope: 'server', file: logFile })
+  })
+  const status = await server.start()
+  return { server, status: socketError ? combineStatus(status.tcp, socketError) : status }
+}
+
+/**
+ * Closes the server before the process exits. Electron ignores a second `app.quit()` after
+ * `will-quit` was prevented, so the process is ended with `app.exit()` once the server is down.
+ */
+function stopServerOnQuit(server: EventServer): void {
+  let stopping = false
+  app.on('will-quit', (event) => {
+    event.preventDefault()
+    if (stopping) return
+    stopping = true
+    const forceExit = setTimeout(() => app.exit(0), STOP_TIMEOUT_MS)
+    void server.stop().finally(() => {
+      clearTimeout(forceExit)
+      app.exit(0)
+    })
+  })
+}
+
+/** Brings the window to the front (re-creating it if there is none); returns it. */
+function showWindow(openWindow: () => BrowserWindow): BrowserWindow {
+  const existing = BrowserWindow.getAllWindows()[0]
+  const win = existing ?? openWindow()
+  if (!existing) return win // shown on ready-to-show
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+  // A menu bar click leaves another app active; bring Pixel Office forward with the window.
+  if (process.platform === 'darwin') app.focus({ steal: true })
+  return win
+}
+
+/** A second launch hands over to this instance: bring its window to the front. */
+function focusOnSecondInstance(openWindow: () => BrowserWindow): void {
+  app.on('second-instance', () => {
+    showWindow(openWindow)
+  })
+}
+
+/** The BrowserWindow as the Electron-free window-state controller sees it. */
+function managedWindow(win: BrowserWindow): ManagedWindow {
+  return {
+    isDestroyed: () => win.isDestroyed(),
+    getBounds: () => win.getBounds(),
+    setBounds: (bounds) => win.setBounds(bounds),
+    getContentBounds: () => win.getContentBounds(),
+    setContentBounds: (bounds) => win.setContentBounds(bounds),
+    setMinimumSize: (width, height) => win.setMinimumSize(width, height),
+    setResizable: (resizable) => win.setResizable(resizable),
+    setAlwaysOnTop: (flag, level) => win.setAlwaysOnTop(flag, level),
+    isFullScreen: () => win.isFullScreen(),
+    setFullScreen: (flag) => win.setFullScreen(flag),
+    isMaximized: () => win.isMaximized(),
+    unmaximize: () => win.unmaximize(),
+    isMinimized: () => win.isMinimized(),
+    onBoundsChanged: (listener) => {
+      win.on('move', listener)
+      win.on('resize', listener)
+    },
+    onClosed: (listener) => {
+      win.on('closed', listener)
+    },
+    onceLeftFullScreen: (listener) => {
+      win.once('leave-full-screen', listener)
+    }
+  }
+}
+
+/** Work area and scale factor of the display `rect` is on (or nearest to, if it is off-screen). */
+function displayInfoFor(rect: Rect): DisplayInfo {
+  const display = screen.getDisplayMatching(rect)
+  return { workArea: display.workArea, scaleFactor: display.scaleFactor }
+}
+
+/**
+ * Application menu (US-007): the default roles plus View › Compact Window (Cmd+Shift+C) and
+ * Always on Top. The checkmarks follow the preferences, whoever changed them (tray, drawer).
+ */
+function startAppMenu(prefs: PrefsStore): void {
+  const current = prefs.get()
+  const menu = Menu.buildFromTemplate(
+    appMenuTemplate({
+      compact: current.compact,
+      alwaysOnTop: current.alwaysOnTop,
+      onToggle: (key) => prefs.set(key, !prefs.get()[key])
+    })
+  )
+  const replaced = Menu.getApplicationMenu()
+  if (replaced) appMenus.push(replaced)
+  appMenus.push(menu)
+  Menu.setApplicationMenu(menu)
+  prefs.onChange((next, changed) => {
+    if (changed !== 'compact' && changed !== 'alwaysOnTop') return
+    const item = menu.getMenuItemById(MENU_IDS[changed])
+    if (item) item.checked = next[changed]
+  })
+}
+
+/** Main-process E2E hooks (`globalThis.__pixelOfficeTest`), same gate as the scene probe. */
+export interface MainTestHooks {
+  tray: () => TrayProbe | undefined
+  clickTrayItem: (label: string) => boolean
+  /** Recorded approval notifications, oldest first (last 20; title / body only). */
+  notifications: () => NotificationContent[]
+  /** Clicks `notifications()[index]`; false if there is none. */
+  clickNotification: (index: number) => boolean
+  /** Forces the window-focused input of the notification decision; `null` restores it. */
+  overrideFocus: (focused: boolean | null) => void
+  /**
+   * Makes recorded notifications fail with a reason code (`failed`, `show-threw`,
+   * `unsupported`) until called with `null` (maintenance US-004).
+   */
+  failNotifications: (reason: string | null) => void
+}
+
+/** True while one of the app's windows is shown and has the focus. */
+function appWindowFocused(): boolean {
+  return BrowserWindow.getAllWindows().some(
+    (win) => !win.isDestroyed() && win.isVisible() && win.isFocused()
+  )
+}
+
+/**
+ * Approval notifications (glanceability US-004): one per new approval wait, checked on every
+ * state push. While the main test hooks are on they are recorded instead of shown (E2E needs no
+ * macOS notification permission and puts nothing on the user's screen).
+ */
+function startNotifications(options: {
+  subscribeState: (listener: (state: Pick<OfficeState, 'sessions'>) => void) => void
+  prefs: PrefsStore
+  mutes: MuteStore
+  onClick: (sessionId: string) => void
+}): {
+  recorder?: NotificationRecorder
+  health: NotificationHealth
+  forget: (sessionId: string) => void
+  setFocusOverride: (focused: boolean | null) => void
+} {
+  const notifyLogger = createLogger({ scope: 'notify', file: logFile })
+  // Blocked / failed delivery: one warn line per run, tray item until one is shown (GL-SRE-1).
+  const health = createNotificationHealth(notifyLogger)
+  const recorder = instrumentation.scene ? createNotificationRecorder(health) : undefined
+  // The scripted demo of a packaged build never notifies (AC5).
+  const suppressed = instrumentation.demo && app.isPackaged
+  if (suppressed) notifyLogger.info('notifications off: demo mode in a packaged build')
+  let focusOverride: boolean | null = null
+  const notifier = createNotifier({
+    sink: recorder?.sink ?? createElectronNotificationSink(health),
+    enabled: () => options.prefs.get().notifications,
+    isMuted: (id) => options.mutes.isMuted(id),
+    isFocused: () => focusOverride ?? appWindowFocused(),
+    suppressed,
+    onClick: options.onClick
+  })
+  options.subscribeState((state) => notifier.update(state))
+  return {
+    recorder,
+    health,
+    forget: (sessionId) => notifier.forget(sessionId),
+    setFocusOverride: (focused) => {
+      focusOverride = typeof focused === 'boolean' ? focused : null
+    }
+  }
+}
+
+/**
+ * Menu bar icon (glanceability US-003): waiting count, waiting sessions, toggles, Show and Quit.
+ * Re-rendered on state and preference changes, at most twice a second.
+ */
+function startTray(options: {
+  getState: () => Pick<OfficeState, 'sessions'>
+  subscribeState: (listener: () => void) => void
+  prefs: PrefsStore
+  mutes: MuteStore
+  notifications: NotificationHealth
+  onAction: (action: TrayAction) => void
+}): TrayController | undefined {
+  try {
+    trayView = createElectronTrayView(options.onAction)
+  } catch (error) {
+    logger.error('menu bar icon not created', describeError(error))
+    return undefined
+  }
+  const controller = createTrayController({
+    view: trayView,
+    getState: options.getState,
+    getPrefs: () => options.prefs.get(),
+    isMuted: (id) => options.mutes.isMuted(id),
+    notificationsBlocked: () => options.notifications.blocked()
+  })
+  options.subscribeState(() => controller.update())
+  options.prefs.onChange(() => controller.update())
+  options.mutes.onChange(() => controller.update())
+  options.notifications.onChange(() => controller.update())
+  app.on('before-quit', () => controller.stop())
+  controller.update()
+  logger.info('menu bar icon created')
+  return controller
+}
+
+async function main(): Promise<void> {
+  hardenWebContents()
+  await app.whenReady()
+  denyAllPermissions()
+  registerAppProtocol()
+  app.on('before-quit', () => {
+    quitting = true
+  })
+
+  const bus = new EventBus((error, name) =>
+    logger.error('bus listener failed', {
+      name,
+      message: error instanceof Error ? error.message : String(error)
+    })
+  )
+  // Live session/agent model (US-005), pushed to the window as `pixel:state` (US-006).
+  const stateStore = createStateStore({
+    emitDelayMs: STATE_PUSH_INTERVAL_MS,
+    onListenerError: (error) =>
+      logger.error('state listener failed', {
+        message: error instanceof Error ? error.message : String(error)
+      })
+  })
+  bus.on('event', (event) => stateStore.apply(event))
+  stateStore.start()
+  if (instrumentation.demo) {
+    // Scripted events through the same schema → bus → store path as live hooks (US-006 AC1).
+    logger.info('demo scenario enabled')
+    const demo = startDemoScenario({
+      emit: (event) => bus.emit('event', event),
+      onInvalid: (error) => logger.warn('demo event refused', { error })
+    })
+    app.on('before-quit', () => demo.stop())
+  }
+  let status: ServerStatus | undefined
+  bus.on('status', (next) => {
+    status = next
+  })
+  // Renderer crash-loop error (US-001 AC3), merged into every status published after it.
+  let rendererError: ServerStatus['renderer']
+  const withRenderer = (next: ServerStatus): ServerStatus =>
+    rendererError ? { ...next, state: 'error', renderer: rendererError } : next
+  // One limit per run, shared by every window and reload (US-002 AC1).
+  const consoleErrors = createConsoleErrorForwarder(logger)
+  app.on('before-quit', () => consoleErrors.flush())
+  // Preferences (ADR-004 §4) and runtime notification mutes (used by US-004).
+  const prefs = createPrefsStore({
+    dir: app.getPath('userData'),
+    logger: createLogger({ scope: 'prefs', file: logFile })
+  })
+  const mutes = createMuteStore()
+  // A muted session stays muted until it ends (US-004 AC3).
+  bus.on('event', (event) => {
+    if (event.kind === 'SessionEnd') mutes.clear(event.sessionId)
+  })
+  const openWindow = (): BrowserWindow =>
+    createWindow(
+      () => {
+        rendererError = { state: 'error', message: RENDERER_GAVE_UP_MESSAGE }
+        // Before the server has started, the startup status below picks it up instead.
+        if (status) bus.emit('status', withRenderer(status))
+      },
+      consoleErrors,
+      windowState
+    )
+  // Window options (US-007): always on top, compact, bounds persisted and clamped on restore.
+  const windowState = createWindowState({
+    prefs,
+    displayFor: displayInfoFor,
+    logger: createLogger({ scope: 'window', file: logFile })
+  })
+  app.on('before-quit', () => windowState.flush())
+  startAppMenu(prefs)
+  focusOnSecondInstance(openWindow)
+  // Ingest counters for the debug view (US-007 AC2); never served on /health.
+  const counters = createIngestCounters()
+  const settingsPath = resolveClaudeSettingsPath(process.env)
+  // Created before the server starts: a token regenerated at startup arms the notice only if
+  // hooks are installed at that moment (US-007 AC1, QA-US007-F1).
+  const hooks = createHooksService({
+    settingsPath,
+    tokenPath: join(app.getPath('userData'), TOKEN_FILE_NAME),
+    // `getStatus` (below) is only called later, from IPC.
+    getServerStatus: () => getStatus(),
+    // The hook command embeds this build's userData path; a dev build must not point the real
+    // Claude Code settings at "Pixel Office (dev)" unless the path is explicitly overridden.
+    installDisabledReason:
+      app.isPackaged || process.env[SETTINGS_PATH_ENV]?.trim()
+        ? undefined
+        : `Development build: install hooks from the packaged app (or set ${SETTINGS_PATH_ENV}).`,
+    logger: createLogger({ scope: 'hooks', file: logFile })
+  })
+  const started = startEventServer(bus, counters, (reason) =>
+    hooks.noteTokenRegenerated(reason)
+  ).then(({ server, status: next }) => {
+    if (server) stopServerOnQuit(server)
+    const merged = withRenderer(next)
+    bus.emit('status', merged)
+    return merged
+  })
+  const getStatus = async (): Promise<ServerStatus> => status ?? started
+  logger.info('claude settings path', { path: settingsPath })
+  const pushes = registerIpc({
+    bus,
+    getStatus,
+    appUrl,
+    logger,
+    hooks,
+    state: stateStore,
+    counters,
+    prefs,
+    mutes
+  })
+
+  openWindow()
+  // Dock click / relaunch while the window is hidden in the tray: show it again.
+  app.on('activate', (_event, hasVisibleWindows) => {
+    if (!hasVisibleWindows) showWindow(openWindow)
+  })
+
+  /** Tray / notification click: show the window and select the session (no approval action). */
+  const showAndSelect = (sessionId: string): void => {
+    const win = showWindow(openWindow)
+    if (win.webContents.isLoading()) {
+      win.webContents.once('did-finish-load', () => pushes.selectSession(sessionId))
+    } else {
+      pushes.selectSession(sessionId)
+    }
+  }
+
+  const notifications = startNotifications({
+    subscribeState: (listener) => stateStore.subscribe(listener),
+    prefs,
+    mutes,
+    onClick: showAndSelect
+  })
+  // An ended session starts afresh (no cooldown carried over if its id comes back).
+  bus.on('event', (event) => {
+    if (event.kind === 'SessionEnd') notifications.forget(event.sessionId)
+  })
+
+  const tray = startTray({
+    getState: () => stateStore.getState(),
+    subscribeState: (listener) => stateStore.subscribe(listener),
+    prefs,
+    mutes,
+    notifications: notifications.health,
+    onAction: (action) => {
+      switch (action.type) {
+        case 'select':
+          // Show + select only; nothing is done to the approval itself (US-003 AC3).
+          showAndSelect(action.sessionId)
+          break
+        case 'show':
+          showWindow(openWindow)
+          break
+        case 'toggle':
+          prefs.set(action.key, !prefs.get()[action.key])
+          break
+        case 'mute':
+          mutes.set(action.sessionId, action.muted)
+          break
+        case 'quit':
+          app.quit()
+          break
+      }
+    }
+  })
+
+  if (instrumentation.scene) {
+    const testHooks: MainTestHooks = {
+      tray: () => trayView?.probe(tray?.renders() ?? 0),
+      clickTrayItem: (label) => trayView?.click(String(label)) ?? false,
+      notifications: () => notifications.recorder?.list() ?? [],
+      clickNotification: (index) => notifications.recorder?.click(Number(index)) ?? false,
+      overrideFocus: (focused) => notifications.setFocusOverride(focused),
+      failNotifications: (reason) =>
+        notifications.recorder?.simulateFailure(isNotificationFailureReason(reason) ? reason : null)
+    }
+    ;(globalThis as { __pixelOfficeTest?: MainTestHooks }).__pixelOfficeTest = testHooks
+    logger.info('main-process test hooks enabled')
+  }
+}
+
+if (!primaryInstance) {
+  logger.info(alreadyRunningMessage(app.getPath('userData')))
+  app.quit()
+} else {
+  logProcessErrors(process, logger)
+  if (logFile?.enabled) {
+    logger.info('logging to file', { path: logFile.path, version: app.getVersion() })
+  }
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit()
+  })
+
+  main().catch((error: unknown) => {
+    console.error('[pixel-office] fatal startup error', error)
+    logFile?.write(formatLogLine('error', 'main', 'fatal startup error', describeError(error)))
+    app.exit(1)
+  })
+}

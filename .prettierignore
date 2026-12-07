@@ -1,0 +1,13 @@
+out
+dist
+node_modules
+package-lock.json
+.10x
+.claude
+CLAUDE.md
+README.md
+tsconfig.json
+tsconfig.*.json
+test-results
+playwright-report
+blob-report
