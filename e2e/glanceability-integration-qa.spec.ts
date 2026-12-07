@@ -156,6 +156,8 @@ function windowInfo(
 }
 const hideWindow = (app: ElectronApplication): Promise<void> =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.hide())
+const showWindow = (app: ElectronApplication): Promise<void> =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.show())
 
 const sessionsPanel = (window: Page): ReturnType<Page['getByRole']> =>
   window.getByRole('region', { name: 'Sessions' })
@@ -190,16 +192,21 @@ async function waitingEverywhere(
   const officeMarkers = new Set(
     s.characters.filter((c) => c.attention === 'waiting').map((c) => c.sessionId)
   ).size
-  const t = await tray(app)
-  const trayItems = (t?.labels ?? []).filter((l) => / · (\d+:\d\d|\d+m|\d+h)/.test(l)).length
   return {
     chip: chipText ? Number(/^(\d+) waiting$/.exec(chipText)?.[1] ?? NaN) : 0,
     sessionsHeader,
     officeMarkers,
-    trayTitle: t?.title ? Number(t.title) : 0,
-    trayItems,
-    trayIcon: t?.icon ?? ''
+    ...(await trayWaiting(app))
   }
+}
+
+/** The tray's waiting count: title, waiting items and icon. */
+async function trayWaiting(
+  app: ElectronApplication
+): Promise<{ trayTitle: number; trayItems: number; trayIcon: string }> {
+  const t = await tray(app)
+  const trayItems = (t?.labels ?? []).filter((l) => / · (\d+:\d\d|\d+m|\d+h)/.test(l)).length
+  return { trayTitle: t?.title ? Number(t.title) : 0, trayItems, trayIcon: t?.icon ?? '' }
 }
 
 async function expectWaiting(
@@ -218,6 +225,13 @@ async function expectWaiting(
       trayItems: n,
       trayIcon: n > 0 ? 'attention' : 'normal'
     })
+}
+
+/** The tray's waiting count (main-side only: valid while the window is hidden). */
+async function expectTrayWaiting(app: ElectronApplication, n: number): Promise<void> {
+  await expect
+    .poll(() => trayWaiting(app))
+    .toEqual({ trayTitle: n, trayItems: n, trayIcon: n > 0 ? 'attention' : 'normal' })
 }
 
 // ---- J1 ------------------------------------------------------------------------------------------
@@ -247,8 +261,9 @@ test('QA EPIC J1: wait → cue + chip + tray + notification (hidden) → click �
       { title: 'Approval needed', body: 'alpha — Bash' },
       { title: 'Approval needed', body: 'beta — Edit' }
     ])
-  // The renderer kept rendering while hidden; tray and office agree.
-  await expectWaiting(app, window, 2, false)
+  // Main sends no state to a hidden window (office-life ADR-006): the tray follows; the office
+  // catches up when the notification click shows the window (checked below).
+  await expectTrayWaiting(app, 2)
   const t = (await tray(app))!
   expect(t.image.template).toBe(true)
   expect(t.labels.filter((l) => / · /.test(l)).map((l) => l.split(' · ')[0])).toEqual([
@@ -315,13 +330,16 @@ test('QA EPIC J1: wait → cue + chip + tray + notification (hidden) → click �
   await window.keyboard.press('Escape')
 
   // Nothing extra was notified by the clears; a repeat wait inside the 60 s cooldown is silent,
-  // but the tray and office still flag it (cooldown only mutes the banner).
+  // but the tray and office still flag it (cooldown only mutes the banner). Hidden: tray only;
+  // the office catches up on show (ADR-006).
   await hideWindow(app)
   await send(pre('alpha', 'Bash', 'tu-a2'))
   await send(permission('alpha', 'Bash'))
-  await expectWaiting(app, window, 1, false)
+  await expectTrayWaiting(app, 1)
   await new Promise((done) => setTimeout(done, 800))
   expect(await shown(app)).toHaveLength(2)
+  await showWindow(app)
+  await expectWaiting(app, window, 1, false)
   // The approved call finishing clears it too.
   await send(ev('PostToolUse', 'alpha', { tool_name: 'Bash', tool_use_id: 'tu-a2' }))
   await expectWaiting(app, window, 0, false)

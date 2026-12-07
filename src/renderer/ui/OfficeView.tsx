@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import type { OfficeState } from '../../shared/types'
+import type { OfficeState, RedrawStats } from '../../shared/types'
 import { browserLoopHost, createLoop } from '../engine/loop'
 import {
   bubbleRequests,
@@ -15,11 +15,13 @@ import {
   domObstacle,
   drawBubbles,
   drawOverlay,
+  overlaySignature,
   type Label,
   type OverlayView
 } from '../engine/render/overlay'
 import type { SceneSummary } from '../engine/scene'
 import { WorldRenderer } from '../engine/render/world'
+import { redrawRatios } from '../engine/render/damage'
 import {
   characterKey,
   createWorld,
@@ -35,6 +37,7 @@ import { hitTest } from '../engine/hit'
 import { attentionClock } from './clock'
 import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
+import { stateFeed } from './sharedStateFeed'
 import { outlinedKeys, selection } from './selection'
 
 /**
@@ -43,7 +46,7 @@ import { outlinedKeys, selection } from './selection'
  * nameplates, the "+N" marker and speech bubbles (US-005). Each `OfficeState` snapshot is reconciled into the character
  * world (sessions seated at desk clusters, each character acting out its current tool or raising
  * its hand for an approval; US-004: walking in and out of the door and to the rack /
- * bookshelf). Runs the render loop: stopped while hidden, 15 fps while unfocused, every step
+ * bookshelf). Runs the render loop: stopped while hidden, 8 fps while unfocused, every step
  * while anyone walks, asleep until the next sprite frame change while nothing moves.
  * `data-scale` / `data-loop` / `data-characters` (incl. characters still walking out) /
  * `data-overflow` on the world canvas expose the current state for E2E.
@@ -101,6 +104,8 @@ export function OfficeView({
     let bubbles: Bubble[] = []
     let bubbleSlots: ReadonlyMap<string, number> = new Map()
     let bubbleSig = ''
+    /** Content of the overlay last drawn ('' after a clear: always redrawn). */
+    let overlaySig = ''
     let heads: HeadObstacle[] = []
     const measured = new Map<string, number>()
     let drawnVersion = -1
@@ -168,15 +173,21 @@ export function OfficeView({
         overlayStale = true
       }
       if (overlayStale && view) {
-        labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
         if (!requests) {
           requests = bubbleRequests(scene.characters.values(), bubbleOptions)
           heads = headObstacles(scene.characters.values())
           bubbleSig = bubbleSignature(requests, heads)
         }
-        const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
-        bubbles = drawBubbles(overlayCtx, requests, obstacles, view, bubbleSlots, measured, heads)
-        bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
+        // Skip the text redraw when its content is unchanged (office-life US-001: snapshots
+        // and cue refreshes mark the overlay stale without changing what it shows).
+        const sig = `${overlaySignature(scene.nameplates, scene.overflow)}\u0003${bubbleSig}`
+        if (sig !== overlaySig) {
+          overlaySig = sig
+          labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
+          const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
+          bubbles = drawBubbles(overlayCtx, requests, obstacles, view, bubbleSlots, measured, heads)
+          bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
+        }
         overlayStale = false
         drawnLabels = scene.labelsVersion
       }
@@ -218,6 +229,7 @@ export function OfficeView({
       overlay.width = Math.round(clientWidth * dpr)
       overlay.height = Math.round(clientHeight * dpr)
       overlayCtx.clearRect(0, 0, overlay.width, overlay.height)
+      overlaySig = ''
       measured.clear()
       view = {
         scale: fit.scale,
@@ -234,6 +246,8 @@ export function OfficeView({
       uiObstacles = box ? [box] : []
       worldStale = true
       overlayStale = true
+      // The canvas may have been resized (which clears it): recompose and upload everything.
+      renderer.fullRedraw()
       loop.markDirty()
     }
 
@@ -337,6 +351,11 @@ export function OfficeView({
           loop.markDirty()
         }
       })
+      // What the world renderer's draws redrew (office-life US-001: partial redraws).
+      Object.defineProperty(world, 'pixelOfficeDrawStats', {
+        configurable: true,
+        get: () => renderer.drawStats()
+      })
       // Makes the next frame's draw throw once (maintenance US-002 AC2 E2E).
       Object.defineProperty(world, 'pixelOfficeFailNextDraw', {
         configurable: true,
@@ -348,6 +367,10 @@ export function OfficeView({
       })
     }
 
+    const redrawStats = (): RedrawStats => {
+      const { draws, fullDraws, ratioSum } = renderer.drawStats()
+      return { draws, fullDraws, ratioSum, ...redrawRatios({ draws, fullDraws, ratioSum }) }
+    }
     // Frame stats for E2E/perf checks (demo gate only; `perf` is absent otherwise).
     window.pixelOffice.perf?.attach(() => {
       const stats = loop.frameStats()
@@ -359,22 +382,15 @@ export function OfficeView({
         ...loop.counters(),
         loop: loop.state(),
         characters: scene.characters.size,
+        redraw: redrawStats(),
         at: performance.now()
       }
     })
 
-    let pushed = false
-    const unsubscribeState = window.pixelOffice.onState((state) => {
-      pushed = true
-      applyState(state)
-    })
-    // A pushed snapshot is newer than whatever this request returns.
-    window.pixelOffice
-      .getState()
-      .then((state) => {
-        if (!pushed) applyState(state)
-      })
-      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
+    // While the window is hidden the feed only keeps the latest snapshot (no reconcile, no React
+    // updates; office-life US-001 AC4); on show it is applied once: `applyState` catches the loop
+    // up first (a no-op after the hidden stop: no walker jump) and marks a full redraw.
+    const unsubscribeState = stateFeed().subscribe(applyState)
 
     const syncVisibility = (): void => loop.setVisible(document.visibilityState === 'visible')
     const syncFocus = (): void => loop.setFocused(document.hasFocus())

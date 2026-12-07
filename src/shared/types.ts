@@ -24,8 +24,24 @@ export interface PerfSnapshot {
   /** Loop state: 'stopped' | 'idle' | 'sleeping' | 'running'. */
   loop: string
   characters: number
+  /** What the world renderer's draws redrew (office-life US-001 AC1/AC5: partial redraws). */
+  redraw: RedrawStats
   /** `performance.now()` when the snapshot was taken. */
   at: number
+}
+
+/** Redrawn area of the world renderer's draws since the office view started. */
+export interface RedrawStats {
+  /** World renderer draws (one per drawn frame; a draw with nothing changed redraws 0 px). */
+  draws: number
+  /** Draws that recomposed and uploaded the whole frame (first, resize, threshold, safety net). */
+  fullDraws: number
+  /** Sum of every draw's redrawn px / frame px; differences between two reads give a window. */
+  ratioSum: number
+  /** Mean redrawn ratio over all draws (0 before the first draw). */
+  redrawnRatio: number
+  /** Mean redrawn ratio of the partial draws only: (ratioSum − fullDraws) / (draws − fullDraws). */
+  partialRatio: number
 }
 
 /** Dev/test-only perf hook (`window.pixelOffice.perf`); absent unless main's gate allows it. */

@@ -1,5 +1,5 @@
 // Render loop (ADR-003 §3, §5): requestAnimationFrame + fixed-step accumulator, stopped while
-// hidden, 15 fps while unfocused, and asleep (no frames scheduled) while nothing changes. While
+// hidden, 8 fps while unfocused (ADR-005 §1), and asleep (no frames scheduled) while nothing changes. While
 // only sprite frames change (no movement), it sleeps on a timer until the next frame change
 // instead of ticking every display refresh (QA US-002 m8).
 // The host (clock, rAF, timers) is injected so the throttling logic is unit-testable.
@@ -8,8 +8,8 @@
 export const STEP_MS = 1000 / 60
 /** At most this many simulation steps per frame; the rest of a long gap is dropped. */
 export const MAX_STEPS_PER_FRAME = 5
-/** Frame interval while the window is visible but not focused (15 fps). */
-export const UNFOCUSED_FRAME_MS = 1000 / 15
+/** Frame interval while the window is visible but not focused (8 fps; office-life ADR-005). */
+export const UNFOCUSED_FRAME_MS = 1000 / 8
 /** Frame-time samples kept for stats (10 s at 60 fps). */
 export const FRAME_STATS_SIZE = 600
 /** Logged (console.error, forwarded to main.log) the first time a frame throws. */
@@ -219,7 +219,7 @@ export function createLoop(
 
   const scheduled = (): boolean => frameId !== undefined || timerId !== undefined
 
-  /** Shortest wait between frames right now: next refresh, or 15 fps while unfocused. */
+  /** Shortest wait between frames right now: next refresh, or 8 fps while unfocused. */
   const cadence = (): number => (focused ? 0 : UNFOCUSED_FRAME_MS)
 
   /** Next tick after at least `delayMs` (never sooner than the current cadence allows). */

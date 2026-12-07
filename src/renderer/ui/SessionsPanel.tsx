@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { OfficeState } from '../../shared/types'
 import { attentionClock } from './clock'
 import { selection } from './selection'
+import { stateFeed } from './sharedStateFeed'
 import {
   ORPHANED_APPROVAL_BADGE,
   sessionCounts,
@@ -46,21 +47,8 @@ export function SessionsPanel({
   const { selected } = useSyncExternalStore(selection.subscribe, selection.get)
   const clockOffset = useSyncExternalStore(attentionClock.subscribe, attentionClock.offset)
 
-  useEffect(() => {
-    let pushed = false
-    const unsubscribe = window.pixelOffice.onState((next) => {
-      pushed = true
-      setState(next)
-    })
-    // A pushed snapshot is newer than whatever this request returns.
-    window.pixelOffice
-      .getState()
-      .then((current) => {
-        if (!pushed) setState(current)
-      })
-      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
-    return unsubscribe
-  }, [])
+  // Snapshots from the shared feed: none while the window is hidden, the latest on show.
+  useEffect(() => stateFeed().subscribe(setState), [])
 
   useEffect(() => {
     const timer = setInterval(() => setTick((n) => n + 1), AGE_REFRESH_MS)

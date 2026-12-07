@@ -171,14 +171,16 @@ describe('createLoop', () => {
     expect(states).toEqual(['running', 'stopped', 'running'])
   })
 
-  it('drops to 15 fps while unfocused and back to vsync when focused', () => {
+  it('drops to 8 fps (125 ms) while unfocused and back to vsync when focused', () => {
+    // office-life ADR-005 §1: ambient animation keeps running unfocused at ~8 fps.
+    expect(UNFOCUSED_FRAME_MS).toBe(125)
     const { host, loop, counts } = setup(true)
     loop.start()
     loop.setFocused(false)
     // One second of 60 Hz refreshes.
     for (let i = 0; i < 60; i++) host.vsync()
-    expect(counts.draws).toBeGreaterThanOrEqual(13)
-    expect(counts.draws).toBeLessThanOrEqual(15)
+    expect(counts.draws).toBeGreaterThanOrEqual(7)
+    expect(counts.draws).toBeLessThanOrEqual(9)
     expect(host.timerDelays.every((ms) => ms === UNFOCUSED_FRAME_MS)).toBe(true)
     loop.setFocused(true)
     const draws = counts.draws
@@ -194,6 +196,31 @@ describe('createLoop', () => {
     expect(counts.draws).toBe(1)
     expect(loop.state()).toBe('idle')
     expect(host.pending).toBe(0)
+  })
+
+  it('office-life US-001 AC2: unfocused and nothing animating → no frames for 30 s', () => {
+    const { host, loop, counts } = setup()
+    loop.start()
+    loop.setFocused(false)
+    // The start-up frame (one unfocused frame later), then idle.
+    for (let i = 0; i < 10; i++) host.vsync()
+    expect(counts.draws).toBe(1)
+    const draws = counts.draws
+    const ticks = loop.counters().ticks
+    for (let i = 0; i < 30 * 60; i++) host.vsync()
+    expect(counts.draws).toBe(draws)
+    expect(loop.counters().ticks).toBe(ticks)
+    expect(loop.state()).toBe('idle')
+    expect(host.pending).toBe(0)
+    // A change is drawn once, within one unfocused frame, then the loop is idle again.
+    const at = host.time
+    loop.markDirty()
+    expect(host.timerDelays.at(-1)).toBe(UNFOCUSED_FRAME_MS)
+    while (counts.draws === draws) host.vsync()
+    expect(host.time - at).toBeLessThanOrEqual(UNFOCUSED_FRAME_MS + 1000 / 60)
+    for (let i = 0; i < 60; i++) host.vsync()
+    expect(counts.draws).toBe(draws + 1)
+    expect(loop.state()).toBe('idle')
   })
 
   it('stop() cancels everything; start() is idempotent', () => {
@@ -307,7 +334,7 @@ describe('createLoop: sleeping until the next sprite frame (QA US-002 m8)', () =
     expect(loop.state()).toBe('sleeping')
   })
 
-  it('unfocused: still sleeps until the change (no 15 fps ticking in between)', () => {
+  it('unfocused: still sleeps until the change (no 8 fps ticking in between)', () => {
     const { host, loop, sim } = framed(1000)
     loop.setFocused(false)
     loop.start()
@@ -317,13 +344,13 @@ describe('createLoop: sleeping until the next sprite frame (QA US-002 m8)', () =
     expect(loop.counters().ticks).toBeLessThanOrEqual(2 * sim.draws + 1)
   })
 
-  it('unfocused: changes faster than 15 fps are still capped at 15 fps', () => {
+  it('unfocused: changes faster than 8 fps are still capped at 8 fps', () => {
     const { host, loop, sim } = framed(20)
     loop.setFocused(false)
     loop.start()
     seconds(host, 2)
-    expect(sim.draws).toBeLessThanOrEqual(31)
-    expect(sim.draws).toBeGreaterThanOrEqual(25)
+    expect(sim.draws).toBeLessThanOrEqual(17)
+    expect(sim.draws).toBeGreaterThanOrEqual(14)
     expect(host.timerDelays.every((ms) => ms >= UNFOCUSED_FRAME_MS)).toBe(true)
   })
 

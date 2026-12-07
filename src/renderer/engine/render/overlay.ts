@@ -206,6 +206,20 @@ export type OverlayContext = Pick<
     canvas: { width: number; height: number }
   }
 
+/**
+ * What `drawOverlay` draws for these nameplates and "+N" at a fixed view: equal signatures draw
+ * equal labels (office-life US-001: unchanged overlays are not redrawn).
+ */
+export function overlaySignature(nameplates: readonly Nameplate[], overflow: number): string {
+  const plates = nameplates
+    .map(
+      (p) =>
+        `${p.sessionId}\u0000${p.text}\u0000${p.x},${p.y}\u0000${p.quiet === true ? 1 : 0}\u0000${p.wait ?? ''}`
+    )
+    .join('\u0001')
+  return `${plates}\u0002${overflowText(overflow)}`
+}
+
 const COLOURS = {
   nameplate: { box: 'rgba(20, 16, 28, 0.82)', text: '#f0ecf8', edge: '#5b6ee1' },
   overflow: { box: 'rgba(118, 66, 138, 0.92)', text: '#ffffff', edge: '#cbd2ea' }

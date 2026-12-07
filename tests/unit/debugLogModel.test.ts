@@ -4,7 +4,9 @@ import {
   detailOf,
   EMPTY_CELL,
   formatTime,
+  holdRow,
   prependRow,
+  prependRows,
   toRow,
   type DebugLogRow
 } from '../../src/renderer/ui/debugLogModel'
@@ -131,5 +133,36 @@ describe('prependRow', () => {
     expect(rows).toHaveLength(200)
     expect(rows[0]!.id).toBe(204)
     expect(rows.at(-1)!.id).toBe(5)
+  })
+
+  // office-life US-001 AC4: rows held while the window is hidden are added in one update on show.
+  it('prependRows equals prepending the held rows one by one (order and cap)', () => {
+    for (const [before, added] of [
+      [0, 0],
+      [3, 2],
+      [150, 80],
+      [200, 200],
+      [10, 250]
+    ] as const) {
+      let rows: DebugLogRow[] = []
+      for (let i = 0; i < before; i++) rows = prependRow(rows, row(i))
+      const held = Array.from({ length: added }, (_, i) => row(1000 + i))
+      let oneByOne = rows
+      for (const r of held) oneByOne = prependRow(oneByOne, r)
+      expect(prependRows(rows, held).map((r) => r.id)).toEqual(oneByOne.map((r) => r.id))
+    }
+  })
+
+  it('prependRows with nothing held returns the same rows', () => {
+    const rows = [row(1)]
+    expect(prependRows(rows, [])).toBe(rows)
+  })
+
+  it('holdRow keeps only the newest 200 held rows, oldest first', () => {
+    let held: DebugLogRow[] = []
+    for (let i = 0; i < 230; i++) held = holdRow(held, row(i))
+    expect(held).toHaveLength(200)
+    expect(held[0]!.id).toBe(30)
+    expect(held.at(-1)!.id).toBe(229)
   })
 })

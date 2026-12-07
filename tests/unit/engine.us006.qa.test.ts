@@ -267,7 +267,7 @@ describe('QA US-006 m8: loop edges with a real world', () => {
     expect(s.draws.at(-1)! - at).toBeLessThanOrEqual(STEP_MS + 0.01)
   })
 
-  it('unfocused: a snapshot during a long sleep is drawn within one 15 fps frame', () => {
+  it('unfocused: a snapshot during a long sleep is drawn within one unfocused (8 fps) frame', () => {
     const s = setup()
     s.loop.setFocused(false)
     untilLongSleep(s)

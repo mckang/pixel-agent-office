@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { ServerStatus } from '../../shared/types'
 import { useHookSilence } from './hookSilence'
+import { stateFeed } from './sharedStateFeed'
 import { describeStatus, waitingChipText } from './statusModel'
 
 /**
@@ -15,21 +16,8 @@ export function StatusBar(): React.JSX.Element {
   const [waiting, setWaiting] = useState('')
   const silence = useHookSilence()
 
-  useEffect(() => {
-    let pushed = false
-    const unsubscribe = window.pixelOffice.onState((state) => {
-      pushed = true
-      setWaiting(waitingChipText(state))
-    })
-    // A pushed snapshot is newer than whatever this request returns.
-    window.pixelOffice
-      .getState()
-      .then((state) => {
-        if (!pushed) setWaiting(waitingChipText(state))
-      })
-      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
-    return unsubscribe
-  }, [])
+  // Snapshots from the shared feed: none while the window is hidden, the latest on show.
+  useEffect(() => stateFeed().subscribe((state) => setWaiting(waitingChipText(state))), [])
 
   useEffect(() => {
     let pushed = false

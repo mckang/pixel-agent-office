@@ -5,9 +5,13 @@
 // characters) and each blocked character gets its pulsing `!` marker (over everything).
 // glanceability US-005: the selected (or keyboard-focused) character gets a 1 px outline, drawn
 // in its place in the draw order so props in front of it still cover it.
+// office-life US-001: partial redraws. Each draw lists every image it composes (`DrawItem`s with
+// world-px boxes, render/damage.ts); only the rects where items changed are recomposed (clipped,
+// same compose order) and uploaded to the visible canvas, with a full redraw as the fallback and
+// at least every 2 s while anything animates.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
-import { WORLD_HEIGHT, WORLD_WIDTH } from '../layout'
+import { WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
 import {
   blit,
   createBuffer,
@@ -21,6 +25,14 @@ import { MARKER_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
 import { QUIET_ALPHA } from './overlay'
+import {
+  SafetyNet,
+  diffItems,
+  intersects,
+  planDamage,
+  type DamagePlan,
+  type DrawItem
+} from './damage'
 
 export type CanvasFactory = (width: number, height: number) => HTMLCanvasElement
 
@@ -56,6 +68,24 @@ export function createRoomLayer(factory: CanvasFactory = createCanvas): HTMLCanv
 
 const NO_KEYS: ReadonlySet<string> = new Set()
 
+type Item = DrawItem<HTMLCanvasElement>
+
+/** What the renderer's draws redrew (office-life US-001 AC1: redrawn area / frame area). */
+export interface DrawStats {
+  draws: number
+  /** Draws that recomposed and uploaded the whole frame. */
+  fullDraws: number
+  /** Sum of every draw's redrawn ratio (mean = ratioSum / draws). */
+  ratioSum: number
+  /** The most recent draw: full or not, rects redrawn, redrawn px / frame px (0 = nothing). */
+  last: { full: boolean; rects: number; redrawnRatio: number } | undefined
+}
+
+export interface WorldRendererOptions {
+  /** Clock for the safety net (ms); `performance.now` by default. */
+  now?: () => number
+}
+
 interface TintLayer {
   image: HTMLCanvasElement
   x: number
@@ -76,9 +106,21 @@ export class WorldRenderer {
   /** Floor tint per cluster, painted on first use. */
   private readonly tintCache = new Map<number, TintLayer | null>()
   private tintSources: { room: PixelBuffer; floor: PixelBuffer } | undefined
+  private readonly now: () => number
+  /** The items of the last draw, by id (damage diff). */
+  private items: ReadonlyMap<string, Item> = new Map()
+  /** Explicit damage for the next draw (`addDamage`). */
+  private pending: Rect[] = []
+  private forceFull = true
+  private readonly safetyNet = new SafetyNet()
+  private target: CanvasRenderingContext2D | undefined
+  private targetWidth = 0
+  private targetHeight = 0
+  private readonly stats: DrawStats = { draws: 0, fullDraws: 0, ratioSum: 0, last: undefined }
 
-  constructor(factory: CanvasFactory = createCanvas) {
+  constructor(factory: CanvasFactory = createCanvas, options: WorldRendererOptions = {}) {
     this.factory = factory
+    this.now = options.now ?? (() => performance.now())
     this.room = createRoomLayer(factory)
     this.frame = factory(WORLD_WIDTH, WORLD_HEIGHT)
     this.frameCtx = context2d(this.frame)
@@ -131,10 +173,111 @@ export class WorldRenderer {
     return layer
   }
 
+  /** Redraw the whole frame on the next draw (e.g. the visible canvas was resized or cleared). */
+  fullRedraw(): void {
+    this.forceFull = true
+  }
+
+  /**
+   * Redraw `rect` (world px) on the next draw, for changes the drawn items don't show (none
+   * today; later ambient layers register theirs here).
+   */
+  addDamage(rect: Rect): void {
+    this.pending.push({ ...rect })
+  }
+
+  /** What the draws so far redrew (perf probe, US-001 AC1/AC5). */
+  drawStats(): DrawStats {
+    return { ...this.stats, last: this.stats.last && { ...this.stats.last } }
+  }
+
+  /** Every image of this frame in compose order; `cues` is where the markers start. */
+  private collect(
+    characters: Iterable<Character>,
+    tinted: Iterable<number>,
+    outlined: ReadonlySet<string>
+  ): { items: Item[]; cues: number } {
+    const items: Item[] = []
+    const add = (
+      id: string,
+      image: HTMLCanvasElement,
+      x: number,
+      y: number,
+      alpha = 1,
+      z = 0
+    ): void => {
+      items.push({ id, image, x, y, w: image.width, h: image.height, alpha, z })
+    }
+    for (const cluster of tinted) {
+      const layer = this.tint(cluster)
+      if (layer) add(`t${cluster}`, layer.image, layer.x, layer.y)
+    }
+    const list = [...characters]
+    let cues = items.length
+    if (list.length > 0) {
+      for (const item of drawOrder(list)) {
+        if (item.kind === 'character') {
+          const { key, palette, pose, anim, frame, flip, x, y, attention, sortY } = item.character
+          const offset = POSE_OFFSET[pose]
+          if (outlined.has(key)) {
+            const ring = this.characterImage(palette, pose, anim, frame, flip, true)
+            add(`o${key}`, ring, x + offset.x - 1, y + offset.y - 1, 1, sortY)
+          }
+          const image = this.characterImage(palette, pose, anim, frame, flip)
+          // Quiet sessions (glanceability US-002) are drawn see-through over the room.
+          const alpha = attention === 'quiet' ? QUIET_ALPHA : 1
+          add(`c${key}`, image, x + offset.x, y + offset.y, alpha, sortY)
+        } else {
+          const { sprite, x, y, sortY } = item.prop
+          add(`p${x},${y},${sortY}`, this.spriteImage(sprite), x, y, 1, sortY)
+        }
+      }
+      cues = items.length
+      // Markers last: never hidden behind a monitor, a chair or another character.
+      for (const c of list) {
+        if (c.attention !== 'waiting' || c.marker < 0) continue
+        const at = markerPosition(c, c.marker)
+        add(`m${c.key}`, this.spriteImage(MARKER_FRAMES[c.marker === 1 ? 1 : 0]), at.x, at.y)
+      }
+    }
+    return { items, cues }
+  }
+
+  /** Composes `items` into the frame, inside `clip` (world px) or everywhere. */
+  private compose(items: readonly Item[], cues: number, clip?: Rect): void {
+    const ctx = this.frameCtx
+    if (clip) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(clip.x, clip.y, clip.w, clip.h)
+      ctx.clip()
+      ctx.drawImage(this.room, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h)
+    } else {
+      ctx.drawImage(this.room, 0, 0)
+    }
+    const paint = (from: number, to: number): void => {
+      for (let i = from; i < to; i++) {
+        const item = items[i]
+        if (clip && !intersects(item, clip)) continue
+        ctx.globalAlpha = item.alpha
+        ctx.drawImage(item.image, item.x, item.y)
+      }
+      ctx.globalAlpha = 1
+    }
+    // Room tints, characters and props.
+    paint(0, cues)
+    // Lighting pass (office-life US-005, ADR-005 §5) goes here: after everything in the room,
+    // before the attention cues, so markers are never tinted.
+    paint(cues, items.length)
+    if (clip) ctx.restore()
+  }
+
   /**
    * Composes the world buffer and blits it to `target` (sized world × scale). `tinted`: clusters
    * of sessions waiting for an approval; `outlined`: keys of the characters drawn with the
-   * selection outline.
+   * selection outline. Only the rects whose items changed since the last draw are recomposed
+   * and uploaded (office-life US-001); the whole frame on the first draw, after `fullRedraw()`,
+   * on a target size change, when the damage is too large and at least every `SAFETY_NET_MS`.
    */
   draw(
     target: CanvasRenderingContext2D,
@@ -142,39 +285,44 @@ export class WorldRenderer {
     tinted: Iterable<number> = [],
     outlined: ReadonlySet<string> = NO_KEYS
   ): void {
-    const ctx = this.frameCtx
-    ctx.drawImage(this.room, 0, 0)
-    for (const cluster of tinted) {
-      const layer = this.tint(cluster)
-      if (layer) ctx.drawImage(layer.image, layer.x, layer.y)
+    const now = this.now()
+    const { items, cues } = this.collect(characters, tinted, outlined)
+    const damage = this.pending
+    this.pending = []
+    this.items = diffItems(this.items, items, damage)
+
+    const { width, height } = target.canvas
+    const resized =
+      target !== this.target || width !== this.targetWidth || height !== this.targetHeight
+    this.target = target
+    this.targetWidth = width
+    this.targetHeight = height
+
+    let plan: DamagePlan = { full: true, rects: [], ratio: 1 }
+    if (!this.forceFull && !resized && !this.safetyNet.due(now)) {
+      plan = planDamage(damage, WORLD_WIDTH, WORLD_HEIGHT)
     }
-    const list = [...characters]
-    if (list.length > 0) {
-      for (const item of drawOrder(list)) {
-        if (item.kind === 'character') {
-          const { key, palette, pose, anim, frame, flip, x, y, attention } = item.character
-          const offset = POSE_OFFSET[pose]
-          if (outlined.has(key)) {
-            const ring = this.characterImage(palette, pose, anim, frame, flip, true)
-            ctx.drawImage(ring, x + offset.x - 1, y + offset.y - 1)
-          }
-          const image = this.characterImage(palette, pose, anim, frame, flip)
-          // Quiet sessions (glanceability US-002) are drawn see-through over the room.
-          ctx.globalAlpha = attention === 'quiet' ? QUIET_ALPHA : 1
-          ctx.drawImage(image, x + offset.x, y + offset.y)
-          ctx.globalAlpha = 1
-        } else {
-          ctx.drawImage(this.spriteImage(item.prop.sprite), item.prop.x, item.prop.y)
-        }
-      }
-      // Markers last: never hidden behind a monitor, a chair or another character.
-      for (const c of list) {
-        if (c.attention !== 'waiting' || c.marker < 0) continue
-        const at = markerPosition(c, c.marker)
-        ctx.drawImage(this.spriteImage(MARKER_FRAMES[c.marker === 1 ? 1 : 0]), at.x, at.y)
-      }
-    }
+    this.forceFull = false
     target.imageSmoothingEnabled = false
-    target.drawImage(this.frame, 0, 0, target.canvas.width, target.canvas.height)
+    if (plan.full) {
+      this.safetyNet.reset(now)
+      this.compose(items, cues)
+      target.drawImage(this.frame, 0, 0, width, height)
+    } else if (plan.rects.length > 0) {
+      for (const rect of plan.rects) this.compose(items, cues, rect)
+      const scale = width / WORLD_WIDTH
+      if (Number.isInteger(scale) && scale >= 1 && height === WORLD_HEIGHT * scale) {
+        for (const { x, y, w, h } of plan.rects) {
+          target.drawImage(this.frame, x, y, w, h, x * scale, y * scale, w * scale, h * scale)
+        }
+      } else {
+        // Not an exact integer scale (never from fitViewport): upload the whole frame.
+        target.drawImage(this.frame, 0, 0, width, height)
+      }
+    }
+    this.stats.draws++
+    if (plan.full) this.stats.fullDraws++
+    this.stats.ratioSum += plan.ratio
+    this.stats.last = { full: plan.full, rects: plan.rects.length, redrawnRatio: plan.ratio }
   }
 }
