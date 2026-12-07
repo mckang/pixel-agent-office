@@ -42,6 +42,14 @@ Conversational roles run as skills in the main thread; execution/review roles ru
 - Talk to the user in Korean; write `.10x/` documents and code comments in English unless the user asks otherwise.
 - Git repository. The main thread commits at workflow checkpoints; subagents never touch git history. `.10x/` (workflow state, reviews, evidence) is git-ignored and not published — a fresh clone has no `.10x/`, so run `/init-project` to start your own.
 
+## Git workflow (branch → PR → merge)
+- `main` is protected on GitHub: no direct pushes (admins included), changes land only through a pull request with the `check` CI job green, squash merge, linear history. Never push to `main` or force-push.
+- **Epics:** at Phase 0 the main thread creates `epic/<epic-slug>` from an up-to-date `main`; all of the epic's story and fix commits go there and are pushed regularly. Open a **draft PR** early (title `Epic: <title>`), mark it ready after integration QA/Security/E2E pass, and merge at Phase 6 before packaging/installing from `main`. Tag the release on the merge commit.
+- **Maintenance stories / chores / docs:** one short branch each — `fix/<slug>`, `chore/<slug>` or `docs/<slug>` — and one PR.
+- PR body: epic/story summary, AC checklist, verification verdicts (QA/Security/E2E/SRE), test commands run, known caveats; ends with the attribution line. No `.10x/` paths or private data in PRs.
+- Merging needs the user's OK (they merge, or tell the main thread to `gh pr merge --squash --delete-branch`). After merge: `git switch main && git pull --ff-only`, delete the local branch.
+- Commit identity is the GitHub noreply address (repo-local git config). The pre-publication history is kept locally on `archive/pre-public-history` and is never pushed.
+
 ## Browser / E2E
 - `e2e-tester` and the `e2e-browser` skill drive a real browser: **Aside** when the `aside` CLI is ready (the user's real browser and sessions), otherwise **Playwright** (MCP tools, else the project's library). `bash .claude/tools/browser-detect.sh` shows which.
 - Pixel Office is an Electron app, so its E2E tests drive the built app with Playwright's `_electron` (project library) — see `e2e/helpers.ts`.
