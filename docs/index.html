@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pixel Agent Office — a pixel-art office for your Claude Code sessions</title>
+    <meta
+      name="description"
+      content="A small macOS app that shows every Claude Code session on your Mac as characters in a pixel-art office. Local only, open source (MIT)."
+    />
+    <meta property="og:title" content="Pixel Agent Office" />
+    <meta
+      property="og:description"
+      content="A pixel-art office for your Claude Code sessions. See who's typing, who's reading, and who's waiting for your approval — at a glance."
+    />
+    <meta
+      property="og:image"
+      content="https://mckang.github.io/pixel-agent-office/screenshot.png"
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <style>
+      :root {
+        --bg: #14161f;
+        --panel: #1d2030;
+        --panel-2: #252a3d;
+        --line: #343a55;
+        --text: #e8e6df;
+        --muted: #a3a7b8;
+        --wood: #c08a4e;
+        --amber: #ffb347;
+        --green: #8fd694;
+        --blue: #7cb7ff;
+        --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+        --sans:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR',
+          sans-serif;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font: 16px/1.65 var(--sans);
+        background-image:
+          linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+          linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+        background-size: 16px 16px;
+      }
+      a {
+        color: var(--blue);
+      }
+      .wrap {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+      /* language toggle */
+      html[lang='en'] [lang='ko'],
+      html[lang='ko'] [lang='en'] {
+        display: none !important;
+      }
+      nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 0;
+        font-family: var(--mono);
+        font-size: 14px;
+      }
+      nav .brand {
+        color: var(--text);
+        text-decoration: none;
+        font-weight: 700;
+        letter-spacing: 0.5px;
+      }
+      nav .brand span {
+        color: var(--amber);
+      }
+      nav .links {
+        display: flex;
+        gap: 16px;
+        align-items: center;
+      }
+      nav .links a {
+        color: var(--muted);
+        text-decoration: none;
+      }
+      nav .links a:hover {
+        color: var(--text);
+      }
+      .lang {
+        display: inline-flex;
+        border: 2px solid var(--line);
+      }
+      .lang button {
+        background: transparent;
+        color: var(--muted);
+        border: 0;
+        padding: 4px 10px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .lang button[aria-pressed='true'] {
+        background: var(--line);
+        color: var(--text);
+      }
+      header.hero {
+        text-align: center;
+        padding: 48px 0 32px;
+      }
+      .hero h1 {
+        font-family: var(--mono);
+        font-size: clamp(32px, 6vw, 56px);
+        line-height: 1.1;
+        margin: 0 0 16px;
+        letter-spacing: -1px;
+        text-shadow: 4px 4px 0 #000;
+      }
+      .hero h1 .accent {
+        color: var(--amber);
+      }
+      .hero p.tag {
+        font-size: clamp(17px, 2.2vw, 21px);
+        color: var(--muted);
+        max-width: 720px;
+        margin: 0 auto 28px;
+      }
+      .cta {
+        display: flex;
+        gap: 12px;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+      .btn {
+        display: inline-block;
+        font-family: var(--mono);
+        font-weight: 700;
+        font-size: 15px;
+        padding: 12px 20px;
+        text-decoration: none;
+        color: #111;
+        background: var(--amber);
+        border: 3px solid #000;
+        box-shadow: 4px 4px 0 #000;
+        transition:
+          transform 0.08s,
+          box-shadow 0.08s;
+      }
+      .btn:hover {
+        transform: translate(2px, 2px);
+        box-shadow: 2px 2px 0 #000;
+      }
+      .btn.ghost {
+        background: var(--panel-2);
+        color: var(--text);
+      }
+      .btn.coffee {
+        background: #ffdd00;
+      }
+      .shot {
+        margin: 40px auto 8px;
+        border: 4px solid #000;
+        box-shadow:
+          0 0 0 4px var(--wood),
+          10px 10px 0 4px #000;
+        background: #000;
+        max-width: 1000px;
+      }
+      .shot img {
+        display: block;
+        width: 100%;
+        height: auto;
+        image-rendering: pixelated;
+      }
+      .caption {
+        text-align: center;
+        color: var(--muted);
+        font-size: 14px;
+        margin: 22px 0 0;
+      }
+      section {
+        padding: 56px 0 8px;
+      }
+      h2 {
+        font-family: var(--mono);
+        font-size: 24px;
+        margin: 0 0 20px;
+      }
+      h2::before {
+        content: '▸ ';
+        color: var(--amber);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+        gap: 16px;
+      }
+      .card {
+        background: var(--panel);
+        border: 2px solid var(--line);
+        padding: 18px 20px;
+      }
+      .card h3 {
+        margin: 0 0 6px;
+        font-size: 16px;
+        font-family: var(--mono);
+        color: var(--green);
+      }
+      .card p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 15px;
+      }
+      .card .icon {
+        font-size: 22px;
+        margin-bottom: 6px;
+        display: block;
+      }
+      pre {
+        background: #0c0d13;
+        border: 2px solid var(--line);
+        padding: 16px 18px;
+        overflow-x: auto;
+        font: 14px/1.6 var(--mono);
+        color: #d9e0ee;
+        margin: 0 0 12px;
+      }
+      pre .c {
+        color: #6b7190;
+      }
+      .note {
+        border-left: 4px solid var(--amber);
+        background: var(--panel);
+        padding: 12px 16px;
+        color: var(--muted);
+        font-size: 15px;
+      }
+      ul.plain {
+        padding-left: 20px;
+        color: var(--muted);
+      }
+      ul.plain li {
+        margin: 6px 0;
+      }
+      ul.plain strong {
+        color: var(--text);
+      }
+      footer {
+        margin-top: 72px;
+        padding: 28px 0 40px;
+        border-top: 2px solid var(--line);
+        color: var(--muted);
+        font-size: 14px;
+        text-align: center;
+      }
+      footer p {
+        margin: 6px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <nav>
+        <a class="brand" href="#">▣ Pixel <span>Agent</span> Office</a>
+        <div class="links">
+          <a href="#features"><span lang="en">Features</span><span lang="ko">기능</span></a>
+          <a href="#install"><span lang="en">Install</span><span lang="ko">설치</span></a>
+          <a href="#privacy"><span lang="en">Privacy</span><span lang="ko">개인정보</span></a>
+          <a href="https://github.com/mckang/pixel-agent-office">GitHub</a>
+          <div class="lang" role="group" aria-label="Language">
+            <button type="button" data-lang="en" aria-pressed="true">EN</button>
+            <button type="button" data-lang="ko" aria-pressed="false">한국어</button>
+          </div>
+        </div>
+      </nav>
+
+      <header class="hero">
+        <h1>Pixel <span class="accent">Agent</span> Office</h1>
+        <p class="tag" lang="en">
+          A pixel-art office for your Claude Code sessions. Every session gets a desk, every
+          subagent a character — and anyone waiting for your approval raises a hand.
+        </p>
+        <p class="tag" lang="ko">
+          Claude Code 세션을 위한 픽셀 아트 사무실. 세션마다 책상이, 서브에이전트마다 캐릭터가
+          생기고, 승인을 기다리는 캐릭터는 손을 듭니다.
+        </p>
+        <div class="cta">
+          <a class="btn" href="https://github.com/mckang/pixel-agent-office"
+            ><span lang="en">★ View on GitHub</span><span lang="ko">★ GitHub에서 보기</span></a
+          >
+          <a class="btn ghost" href="#install"
+            ><span lang="en">Build from source</span><span lang="ko">소스에서 빌드</span></a
+          >
+          <a class="btn coffee" href="https://buymeacoffee.com/thomas.kang">☕ Buy me a coffee</a>
+        </div>
+        <div class="shot">
+          <img
+            src="screenshot.png"
+            width="1100"
+            height="688"
+            alt="Pixel Office in demo mode: six project desks, characters with tool bubbles, one approval waiting"
+          />
+        </div>
+        <p class="caption" lang="en">
+          Demo mode with made-up projects. The orange <code>? approve Bash</code> bubble and the
+          <code>1 waiting</code> chip mark a session waiting for a tool approval.
+        </p>
+        <p class="caption" lang="ko">
+          가상의 프로젝트로 돌린 데모 화면입니다. 주황색 <code>? approve Bash</code> 말풍선과
+          <code>1 waiting</code> 표시는 도구 승인을 기다리는 세션입니다.
+        </p>
+      </header>
+
+      <section id="features">
+        <h2><span lang="en">What you get</span><span lang="ko">기능</span></h2>
+        <div class="grid">
+          <div class="card">
+            <span class="icon">🏢</span>
+            <h3 lang="en">Office view</h3>
+            <h3 lang="ko">사무실 화면</h3>
+            <p lang="en">
+              One desk cluster per session, one character per agent. They type, read, walk to the
+              server rack, and show what they're doing — <code>Edit App.tsx</code>.
+            </p>
+            <p lang="ko">
+              세션마다 책상 묶음, 에이전트마다 캐릭터. 타이핑하고, 읽고, 서버 랙으로 걸어가며 지금
+              하는 일을 말풍선으로 보여 줍니다.
+            </p>
+          </div>
+          <div class="card">
+            <span class="icon">✋</span>
+            <h3 lang="en">Approvals you can't miss</h3>
+            <h3 lang="ko">놓칠 수 없는 승인 대기</h3>
+            <p lang="en">
+              A waiting session pulses, tints its floor, shows the wait time and adds to the
+              <code>N waiting</code> chip.
+            </p>
+            <p lang="ko">
+              승인을 기다리는 세션은 깜빡이고 바닥 색이 바뀌며, 대기 시간과
+              <code>N waiting</code> 개수가 표시됩니다.
+            </p>
+          </div>
+          <div class="card">
+            <span class="icon">🔔</span>
+            <h3 lang="en">Menu bar &amp; notifications</h3>
+            <h3 lang="ko">메뉴바와 알림</h3>
+            <p lang="en">
+              The menu bar icon counts waiting sessions; click one to jump to it. Optional macOS
+              notifications with project and tool — never the target.
+            </p>
+            <p lang="ko">
+              메뉴바 아이콘에 대기 개수가 뜨고, 누르면 그 세션으로 이동합니다. macOS 알림에는
+              프로젝트와 도구만 나오고 대상은 넣지 않습니다.
+            </p>
+          </div>
+          <div class="card">
+            <span class="icon">🔍</span>
+            <h3 lang="en">Detail panel &amp; sessions list</h3>
+            <h3 lang="ko">상세 패널과 세션 목록</h3>
+            <p lang="en">
+              Click a character for its tool, target, recent tools and run time. Sessions sort
+              waiting → active → quiet.
+            </p>
+            <p lang="ko">
+              캐릭터를 누르면 도구, 대상, 최근 도구, 실행 시간이 보입니다. 세션 목록은 대기 → 활성 →
+              조용함 순입니다.
+            </p>
+          </div>
+          <div class="card">
+            <span class="icon">🙈</span>
+            <h3 lang="en">Hide targets</h3>
+            <h3 lang="ko">대상 숨기기</h3>
+            <p lang="en">Sharing your screen? One toggle hides every file name, command and URL.</p>
+            <p lang="ko">화면 공유 중이라면 한 번에 파일 이름, 명령, URL을 모두 가립니다.</p>
+          </div>
+          <div class="card">
+            <span class="icon">📐</span>
+            <h3 lang="en">Always on top &amp; compact</h3>
+            <h3 lang="ko">항상 위 · 작은 창</h3>
+            <p lang="en">
+              Pin it above other windows or shrink it to just the office with
+              <code>Cmd+Shift+C</code>.
+            </p>
+            <p lang="ko">
+              다른 창 위에 고정하거나 <code>Cmd+Shift+C</code>로 사무실만 보이게 줄일 수 있습니다.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section id="how">
+        <h2><span lang="en">How it works</span><span lang="ko">동작 방식</span></h2>
+        <ul class="plain" lang="en">
+          <li>
+            You install Claude Code <strong>hooks</strong> from inside the app — it previews every
+            change, backs up <code>~/.claude/settings.json</code>, and writes only when you confirm.
+          </li>
+          <li>
+            Each hook is <strong>async</strong>, gives up after 1 second and always exits 0, so it
+            never blocks or changes what Claude Code does.
+          </li>
+          <li>
+            Events go to a local server on <code>127.0.0.1</code> and a Unix socket, guarded by a
+            per-install token.
+          </li>
+          <li>Uninstall removes only the entries the app added.</li>
+        </ul>
+        <ul class="plain" lang="ko">
+          <li>
+            Claude Code <strong>훅</strong>은 앱 안에서 설치합니다. 바뀌는 내용을 먼저 보여 주고,
+            <code>~/.claude/settings.json</code>을 백업한 뒤, 확인을 눌러야만 씁니다.
+          </li>
+          <li>
+            훅은 <strong>비동기</strong>로 돌고 1초 안에 포기하며 항상 0으로 끝나서, Claude Code를
+            막거나 동작을 바꾸지 않습니다.
+          </li>
+          <li>
+            이벤트는 <code>127.0.0.1</code>의 로컬 서버와 Unix 소켓으로만 가고, 설치마다 다른
+            토큰으로 보호됩니다.
+          </li>
+          <li>제거하면 앱이 추가한 항목만 지웁니다.</li>
+        </ul>
+      </section>
+
+      <section id="install">
+        <h2><span lang="en">Build from source</span><span lang="ko">소스에서 빌드</span></h2>
+        <p lang="en" style="color: var(--muted)">
+          macOS (tested on Apple Silicon), Node.js ≥ 22.12, and Claude Code with hook support.
+        </p>
+        <p lang="ko" style="color: var(--muted)">
+          macOS(Apple Silicon에서 검증), Node.js ≥ 22.12, 훅을 지원하는 Claude Code가 필요합니다.
+        </p>
+        <pre><code>git clone https://github.com/mckang/pixel-agent-office.git
+cd pixel-agent-office
+npm install
+npm run package   <span class="c"># → dist/mac-arm64/Pixel Office.app</span></code></pre>
+        <p class="note" lang="en">
+          There are no prebuilt or signed downloads. Copy the app you built to
+          <code>/Applications</code>, open it, then use the <code>≡</code> panel →
+          <strong>Claude Code hooks</strong> → Install. Full details, including how to remove
+          everything, are in the
+          <a href="https://github.com/mckang/pixel-agent-office#readme">README</a>.
+        </p>
+        <p class="note" lang="ko">
+          미리 빌드되거나 서명된 배포본은 없습니다. 빌드한 앱을 <code>/Applications</code>에 복사해
+          연 다음, <code>≡</code> 패널 → <strong>Claude Code hooks</strong> → Install을 누르세요.
+          전부 지우는 방법까지 자세한 내용은
+          <a href="https://github.com/mckang/pixel-agent-office/blob/main/README.ko.md"
+            >한국어 README</a
+          >에 있습니다.
+        </p>
+      </section>
+
+      <section id="privacy">
+        <h2><span lang="en">Privacy</span><span lang="ko">개인정보</span></h2>
+        <ul class="plain" lang="en">
+          <li>
+            <strong>Local only.</strong> No telemetry, no update check, nothing leaves your Mac.
+          </li>
+          <li>
+            <strong>Allowlist.</strong> Only session id, project folder name, event kind, agent
+            type, tool name and a short display target are kept — in memory. Prompts, tool inputs
+            and outputs are dropped on arrival.
+          </li>
+          <li>
+            <strong>Secrets stay hidden.</strong> Commands that might hold a secret show as
+            <code>(command)</code>; URLs show only the host.
+          </li>
+        </ul>
+        <ul class="plain" lang="ko">
+          <li>
+            <strong>로컬 전용.</strong> 원격 측정도, 업데이트 확인도 없고 Mac 밖으로 나가는 것이
+            없습니다.
+          </li>
+          <li>
+            <strong>허용 목록.</strong> 세션 ID, 프로젝트 폴더 이름, 이벤트 종류, 에이전트 종류,
+            도구 이름, 짧은 표시용 대상만 메모리에 둡니다. 프롬프트와 도구 입출력은 받는 즉시
+            버립니다.
+          </li>
+          <li>
+            <strong>비밀 값 보호.</strong> 비밀이 들어 있을 수 있는 명령은 <code>(command)</code>로,
+            URL은 호스트만 보여 줍니다.
+          </li>
+        </ul>
+      </section>
+
+      <section id="built">
+        <h2><span lang="en">How it was built</span><span lang="ko">만든 방법</span></h2>
+        <p lang="en" style="color: var(--muted)">
+          Built with Claude Code using a 10x-Team style workflow (roadmap → epics → stories, with
+          separate implement / QA / security / SRE agents). The harness lives in
+          <code>.claude/</code> in the repo.
+        </p>
+        <p lang="ko" style="color: var(--muted)">
+          Claude Code와 10x-Team 방식의 작업 흐름(로드맵 → 에픽 → 스토리, 구현·QA·보안·SRE 에이전트
+          분리)으로 만들었습니다. 작업 흐름 파일은 저장소의 <code>.claude/</code>에 있습니다.
+        </p>
+      </section>
+
+      <footer>
+        <p>
+          <a href="https://github.com/mckang/pixel-agent-office">GitHub</a> ·
+          <a href="https://github.com/mckang/pixel-agent-office/blob/main/LICENSE">MIT License</a> ·
+          <a href="https://github.com/mckang/pixel-agent-office/blob/main/SECURITY.md">Security</a>
+          ·
+          <a href="https://buymeacoffee.com/thomas.kang">☕ Buy me a coffee</a>
+        </p>
+        <p lang="en">
+          The repository is “Pixel Agent Office”; the app is called <strong>Pixel Office</strong>.
+          Not affiliated with or endorsed by Anthropic. Claude and Claude Code are trademarks of
+          Anthropic.
+        </p>
+        <p lang="ko">
+          저장소 이름은 “Pixel Agent Office”, 앱 이름은 <strong>Pixel Office</strong>입니다.
+          Anthropic과 관련이 없으며 Anthropic의 보증을 받지 않았습니다. Claude와 Claude Code는
+          Anthropic의 상표입니다.
+        </p>
+      </footer>
+    </div>
+    <script>
+      ;(function () {
+        var root = document.documentElement
+        var buttons = document.querySelectorAll('.lang button')
+        function set(lang) {
+          root.setAttribute('lang', lang)
+          buttons.forEach(function (b) {
+            b.setAttribute('aria-pressed', String(b.dataset.lang === lang))
+          })
+          try {
+            localStorage.setItem('pao-lang', lang)
+          } catch (e) {}
+        }
+        var saved = null
+        try {
+          saved = localStorage.getItem('pao-lang')
+        } catch (e) {}
+        var initial =
+          saved || ((navigator.language || '').toLowerCase().indexOf('ko') === 0 ? 'ko' : 'en')
+        set(initial)
+        buttons.forEach(function (b) {
+          b.addEventListener('click', function () {
+            set(b.dataset.lang)
+          })
+        })
+      })()
+    </script>
+  </body>
+</html>
