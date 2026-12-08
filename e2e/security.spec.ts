@@ -74,6 +74,9 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'getPrefs',
       'getState',
       'getStatus',
+      // E2E runs pin the lighting to noon (PIXEL_OFFICE_LOCAL_TIME=720, scene gate only;
+      // office-life US-005); absent in normal runs.
+      'localTime',
       'muteSession',
       'onEvent',
       'onPrefs',

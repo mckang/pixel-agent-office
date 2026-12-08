@@ -96,6 +96,11 @@ export interface PixelOfficeApi {
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
   readonly sceneProbe?: true
+  /**
+   * Local time (minutes since midnight) the day/night lighting starts at instead of the clock
+   * (office-life US-005; scene gate only, `PIXEL_OFFICE_LOCAL_TIME`); otherwise absent.
+   */
+  readonly localTime?: number
 }
 
 /**

@@ -36,6 +36,13 @@ import {
   waitingClusters
 } from '../engine/sim'
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
+import {
+  DAY_LIGHTING,
+  lightingAt,
+  lightingWakeMs,
+  localMinutesOf,
+  minuteOfDay
+} from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitTest } from '../engine/hit'
 import { attentionClock } from './clock'
@@ -76,6 +83,10 @@ import { outlinedKeys, selection } from './selection'
  * office-life US-007: the ambient settings (preferences + `prefers-reduced-motion`, both live)
  * are stored on the world with `setAmbient`. US-003: ambient life gates the idle routines (off →
  * breaks in progress end and characters walk back).
+ * office-life US-005: day/night lighting from the local time (`Date`), re-read on every world
+ * draw and by a wall-clock timer at the next lighting change (≤ 60 s apart, so a clock jump during
+ * a long sleep is caught within a minute); only a change of the lit level redraws (full frame).
+ * Day/night off → always day.
  */
 export function OfficeView({
   obstacleRef,
@@ -129,6 +140,39 @@ export function OfficeView({
     const wallNow = (): number => attentionClock.now()
     let outlined = outlinedKeys(selection.get())
     let targetsSig = ''
+    /** E2E / demo only (scene gate): fixed local minutes for the lighting; null = the clock. */
+    let localTimeOverride: number | null =
+      window.pixelOffice.sceneProbe === true && typeof window.pixelOffice.localTime === 'number'
+        ? minuteOfDay(window.pixelOffice.localTime)
+        : null
+    let lightingTimer: number | undefined
+
+    const localMinutes = (): number => localTimeOverride ?? localMinutesOf(new Date())
+
+    /**
+     * Day/night lighting at the current local time (day when day/night is off) handed to the
+     * renderer; true when what is drawn changed (the renderer then redraws the whole frame).
+     */
+    const syncLighting = (): boolean => {
+      const light = scene.ambient.dayNight ? lightingAt(localMinutes()) : DAY_LIGHTING
+      if (!renderer.setLighting(light)) return false
+      worldStale = true
+      return true
+    }
+
+    /**
+     * Wakes at the next lighting change (at most 60 s ahead) and redraws only when the drawn
+     * lighting changed: at most one redraw per minute, no loop ticks otherwise (US-005 AC5).
+     * While hidden it only re-arms; showing the window draws, and every draw re-reads the clock.
+     */
+    const scheduleLighting = (): void => {
+      if (lightingTimer !== undefined) window.clearTimeout(lightingTimer)
+      lightingTimer = window.setTimeout(() => {
+        lightingTimer = undefined
+        if (document.visibilityState === 'visible' && syncLighting()) loop.markDirty()
+        scheduleLighting()
+      }, lightingWakeMs(localMinutes()))
+    }
 
     /**
      * Re-derives the attention cues (quiet sessions, approval waits and their age) at `now`;
@@ -157,6 +201,8 @@ export function OfficeView({
       }
       let requests: BubbleRequest[] | undefined
       const bubbleOptions = { hideTargets: hideTargetsRef.current }
+      // The clock may have jumped (sleep / wake, time zone) since the last check (AC4).
+      syncLighting()
       if (worldStale || drawnVersion !== scene.version) {
         // Characters that walked out of the door are removed by the simulation step.
         const count = String(scene.characters.size)
@@ -294,8 +340,12 @@ export function OfficeView({
     const ambient = createAmbientSource(
       { api: window.pixelOffice, matchMedia: (query) => window.matchMedia(query) },
       (state) => {
-        // Life turned off ends breaks in progress (US-003): step soon so they walk back.
-        if (setAmbient(scene, state.settings)) loop.markDirty()
+        // Life turned off ends breaks in progress (US-003): step soon so they walk back. A
+        // day/night toggle redraws the whole frame in the new lighting (US-005).
+        if (setAmbient(scene, state.settings)) {
+          syncLighting()
+          loop.markDirty()
+        }
       }
     )
     setAmbient(scene, ambient.current().settings)
@@ -361,8 +411,26 @@ export function OfficeView({
             ...scene.ambient,
             reducedMotion: ambient.current().reducedMotion,
             prefsKnown: ambient.current().prefsKnown
+          },
+          lighting: {
+            phase: renderer.lighting().phase,
+            level: renderer.lighting().level,
+            localTimeOverride
           }
         })
+      })
+      // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005
+      // E2E: each phase, clock jumps); null → the real clock again.
+      Object.defineProperty(world, 'pixelOfficeSetLocalTime', {
+        configurable: true,
+        value: (minutes: unknown): void => {
+          if (minutes === null) localTimeOverride = null
+          else if (typeof minutes === 'number' && Number.isFinite(minutes)) {
+            localTimeOverride = minuteOfDay(minutes)
+          } else return
+          if (syncLighting()) loop.markDirty()
+          scheduleLighting()
+        }
       })
       // Shifts the clock the attention cues use (quiet after 15 min) without waiting for it.
       Object.defineProperty(world, 'pixelOfficeSetClockOffset', {
@@ -459,12 +527,16 @@ export function OfficeView({
     window.addEventListener('focus', syncFocus)
     window.addEventListener('blur', syncFocus)
     watchDpr()
+    syncLighting()
+    scheduleLighting()
     layout()
     syncVisibility()
     syncFocus()
     loop.start()
 
     return () => {
+      if (lightingTimer !== undefined) window.clearTimeout(lightingTimer)
+      lightingTimer = undefined
       refreshBubblesRef.current = undefined
       window.pixelOffice.perf?.attach(undefined)
       unsubscribeState()

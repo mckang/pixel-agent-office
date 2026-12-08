@@ -9,6 +9,12 @@ import type { Env } from '../config'
 export const DEMO_ENV = 'PIXEL_OFFICE_DEMO'
 /** `1` → the renderer exposes the read-only scene summary for E2E (implied by the demo). */
 export const SCENE_PROBE_ENV = 'PIXEL_OFFICE_SCENE_PROBE'
+/**
+ * Whole minutes since local midnight (0–1439) the day/night lighting starts at instead of the
+ * real local time (office-life US-005; only with the scene probe). E2E pins it to noon so pixel
+ * checks don't depend on the time of day; the scene probe can change it at run time.
+ */
+export const LOCAL_TIME_ENV = 'PIXEL_OFFICE_LOCAL_TIME'
 
 export interface Instrumentation {
   /** Scripted demo scenario fed into the event bus. */
@@ -17,6 +23,16 @@ export interface Instrumentation {
   perf: boolean
   /** `pixelOfficeScene` on the office canvas (E2E scene summary). */
   scene: boolean
+  /** Fixed local time (minutes) for the lighting; only with `scene`. */
+  localTime?: number
+}
+
+/** `LOCAL_TIME_ENV` as whole minutes 0–1439, else undefined. */
+export function localTimeOf(raw: string | undefined): number | undefined {
+  const text = raw?.trim() ?? ''
+  if (!/^\d{1,4}$/.test(text)) return undefined
+  const minutes = Number(text)
+  return minutes < 24 * 60 ? minutes : undefined
 }
 
 /** True when dev/test switches may apply at all: unpackaged, or userData isolated by env. */
@@ -27,7 +43,9 @@ export function devSwitchesAllowed(env: Env, isPackaged: boolean): boolean {
 export function instrumentationFor(env: Env, isPackaged: boolean): Instrumentation {
   if (!devSwitchesAllowed(env, isPackaged)) return { demo: false, perf: false, scene: false }
   const demo = env[DEMO_ENV]?.trim() === '1'
-  return { demo, perf: demo, scene: demo || env[SCENE_PROBE_ENV]?.trim() === '1' }
+  const scene = demo || env[SCENE_PROBE_ENV]?.trim() === '1'
+  const localTime = scene ? localTimeOf(env[LOCAL_TIME_ENV]) : undefined
+  return { demo, perf: demo, scene, ...(localTime !== undefined && { localTime }) }
 }
 
 /** The preload argv value for `INSTRUMENT_ARG_PREFIX` (e.g. "perf,scene"), or undefined. */
@@ -35,5 +53,8 @@ export function instrumentArg(instrumentation: Instrumentation): string | undefi
   const parts: string[] = []
   if (instrumentation.perf) parts.push('perf')
   if (instrumentation.scene) parts.push('scene')
+  if (instrumentation.scene && instrumentation.localTime !== undefined) {
+    parts.push(`time=${instrumentation.localTime}`)
+  }
   return parts.length > 0 ? parts.join(',') : undefined
 }

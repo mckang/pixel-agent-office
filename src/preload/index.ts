@@ -27,6 +27,10 @@ const instrument = new Set(
     .filter(Boolean)
 )
 
+/** Fixed local time for the lighting (`time=<minutes>`, scene gate only; office-life US-005). */
+const localTimeArg = [...instrument].find((part) => /^time=\d{1,4}$/.test(part))
+const localTime = localTimeArg ? Number(localTimeArg.slice(5)) : undefined
+
 /** `window.pixelOffice.perf`: the office view attaches a reader of its loop stats. */
 function createPerfApi(): PerfApi {
   let provider: (() => PerfSnapshot) | undefined
@@ -144,7 +148,8 @@ const api: PixelOfficeApi = {
     }
   },
   ...(instrument.has('perf') && { perf: createPerfApi() }),
-  ...(instrument.has('scene') && { sceneProbe: true as const })
+  ...(instrument.has('scene') && { sceneProbe: true as const }),
+  ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })
 }
 
 contextBridge.exposeInMainWorld('pixelOffice', api)

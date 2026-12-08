@@ -76,6 +76,9 @@ export function appEnv(userDataDir: string, port: number): Record<string, string
     if (value !== undefined && !DROPPED_ENV.has(key)) env[key] = value
   }
   env['PIXEL_OFFICE_SCENE_PROBE'] = '1'
+  // Day/night lighting pinned to noon (office-life US-005) so pixel checks don't depend on the
+  // time of day; a spec (or the caller's environment) may set another time.
+  env['PIXEL_OFFICE_LOCAL_TIME'] ??= '720'
   env['PIXEL_OFFICE_USER_DATA'] = userDataDir
   env['PIXEL_OFFICE_PORT'] = String(port)
   env[SETTINGS_PATH_ENV] = settingsPathOf(userDataDir)

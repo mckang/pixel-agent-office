@@ -418,13 +418,15 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
   expect(result.b.labels[0].text).toBe('scene-1')
   expect(result.b.overflow).toBe(0)
   // US-005 added `bubbles` (boxes and kinds only, never the bubble text); glanceability US-002
-  // the attention clock offset (E2E only); office-life US-007 the ambient settings (booleans).
+  // the attention clock offset (E2E only); office-life US-007 the ambient settings (booleans),
+  // US-005 the lighting phase / level (enum and numbers).
   expect(result.keys).toEqual([
     'ambient',
     'bubbles',
     'characters',
     'clockOffsetMs',
     'labels',
+    'lighting',
     'overflow',
     'view'
   ])

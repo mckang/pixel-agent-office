@@ -180,6 +180,11 @@ export interface SceneSummary {
    * asks for reduced motion and whether the preferences have arrived yet.
    */
   ambient: AmbientSettings & { reducedMotion: boolean; prefsKnown: boolean }
+  /**
+   * Day/night lighting last drawn (office-life US-005): `dawn` / `day` / `dusk` / `night` and the
+   * darkness level 0–31, plus the local time override in minutes (E2E / demo only; null = clock).
+   */
+  lighting: { phase: string; level: number; localTimeOverride: number | null }
 }
 
 /** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */

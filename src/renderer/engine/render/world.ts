@@ -9,6 +9,11 @@
 // world-px boxes, render/damage.ts); only the rects where items changed are recomposed (clipped,
 // same compose order) and uploaded to the visible canvas, with a full redraw as the fallback and
 // at least every 2 s while anything animates.
+// office-life US-005: day/night lighting. The room layer is replaced by its lit copy (multiply
+// tint + lamp / window light pools, engine/lighting.ts), and characters and props are drawn from
+// tinted copies of their cached images, one set per lighting level. The attention cues — the
+// waiting cluster's floor tint, the selection outline and the `!` markers — are drawn from the
+// untinted images, so they keep their day colours at night (the overlay canvas is separate).
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
 import { WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
@@ -25,6 +30,7 @@ import { MARKER_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
 import { QUIET_ALPHA } from './overlay'
+import { DAY_LIGHTING, litRoom, multiplied, type Lighting } from '../lighting'
 import {
   SafetyNet,
   diffItems,
@@ -93,7 +99,14 @@ interface TintLayer {
 }
 
 export class WorldRenderer {
+  private readonly roomPixels: PixelBuffer
   private readonly room: HTMLCanvasElement
+  /** The room under the current lighting (`room` itself by day). */
+  private litRoomLayer: HTMLCanvasElement
+  private light: Lighting = DAY_LIGHTING
+  /** Tinted character frames / sprites for the current lighting (cleared when it changes). */
+  private readonly litCharacterCache = new Map<string, HTMLCanvasElement>()
+  private readonly litSpriteCache = new Map<Sprite, HTMLCanvasElement>()
   /** Low-res back buffer: room + characters + foreground props. */
   private readonly frame: HTMLCanvasElement
   private readonly frameCtx: CanvasRenderingContext2D
@@ -121,7 +134,9 @@ export class WorldRenderer {
   constructor(factory: CanvasFactory = createCanvas, options: WorldRendererOptions = {}) {
     this.factory = factory
     this.now = options.now ?? (() => performance.now())
-    this.room = createRoomLayer(factory)
+    this.roomPixels = paintRoom()
+    this.room = bufferToCanvas(this.roomPixels, factory)
+    this.litRoomLayer = this.room
     this.frame = factory(WORLD_WIDTH, WORLD_HEIGHT)
     this.frameCtx = context2d(this.frame)
   }
@@ -136,25 +151,57 @@ export class WorldRenderer {
   ): HTMLCanvasElement {
     const index = ((palette % PALETTES.length) + PALETTES.length) % PALETTES.length
     const key = `${index}:${pose}:${anim}:${frame}:${flip ? 1 : 0}`
-    const cache = outline ? this.outlineCache : this.characterCache
+    // The selection outline is a cue: never tinted.
+    const lit = !outline && this.light.level > 0
+    const cache = outline ? this.outlineCache : lit ? this.litCharacterCache : this.characterCache
     let image = cache.get(key)
     if (!image) {
       const pixels = renderCharacter(PALETTES[index], pose, frame, anim, flip)
-      image = bufferToCanvas(outline ? outlineBuffer(pixels, SELECTION) : pixels, this.factory)
+      const shown = outline
+        ? outlineBuffer(pixels, SELECTION)
+        : lit
+          ? multiplied(pixels, this.light.tint)
+          : pixels
+      image = bufferToCanvas(shown, this.factory)
       cache.set(key, image)
     }
     return image
   }
 
-  private spriteImage(sprite: Sprite): HTMLCanvasElement {
-    let image = this.spriteCache.get(sprite)
+  /** `sprite` as an image; `lit`: under the current lighting (props), else as is (markers). */
+  private spriteImage(sprite: Sprite, lit = true): HTMLCanvasElement {
+    const tinted = lit && this.light.level > 0
+    const cache = tinted ? this.litSpriteCache : this.spriteCache
+    let image = cache.get(sprite)
     if (!image) {
       const pixels = createBuffer(sprite.w, sprite.h)
       blit(pixels, sprite, 0, 0)
-      image = bufferToCanvas(pixels, this.factory)
-      this.spriteCache.set(sprite, image)
+      image = bufferToCanvas(tinted ? multiplied(pixels, this.light.tint) : pixels, this.factory)
+      cache.set(sprite, image)
     }
     return image
+  }
+
+  /**
+   * Sets the day/night lighting (office-life US-005). A change of what is drawn (`key`) rebuilds
+   * the lit room, drops the tinted images and redraws the whole frame on the next draw; true
+   * then.
+   */
+  setLighting(light: Lighting): boolean {
+    const changed = light.key !== this.light.key
+    this.light = light
+    if (!changed) return false
+    this.litCharacterCache.clear()
+    this.litSpriteCache.clear()
+    this.litRoomLayer =
+      light.level === 0 ? this.room : bufferToCanvas(litRoom(this.roomPixels, light), this.factory)
+    this.forceFull = true
+    return true
+  }
+
+  /** The lighting set last (`DAY_LIGHTING` until `setLighting`). */
+  lighting(): Lighting {
+    return this.light
   }
 
   private tint(cluster: number): TintLayer | null {
@@ -162,7 +209,7 @@ export class WorldRenderer {
     if (layer === undefined) {
       const rect = clusterTintRect(cluster)
       if (rect) {
-        this.tintSources ??= { room: paintRoom(), floor: paintFloorOnly() }
+        this.tintSources ??= { room: this.roomPixels, floor: paintFloorOnly() }
         const pixels = paintClusterTint(this.tintSources.room, this.tintSources.floor, rect)
         layer = { image: bufferToCanvas(pixels, this.factory), x: rect.x, y: rect.y }
       } else {
@@ -237,7 +284,7 @@ export class WorldRenderer {
       for (const c of list) {
         if (c.attention !== 'waiting' || c.marker < 0) continue
         const at = markerPosition(c, c.marker)
-        add(`m${c.key}`, this.spriteImage(MARKER_FRAMES[c.marker === 1 ? 1 : 0]), at.x, at.y)
+        add(`m${c.key}`, this.spriteImage(MARKER_FRAMES[c.marker === 1 ? 1 : 0], false), at.x, at.y)
       }
     }
     return { items, cues }
@@ -251,9 +298,10 @@ export class WorldRenderer {
       ctx.beginPath()
       ctx.rect(clip.x, clip.y, clip.w, clip.h)
       ctx.clip()
-      ctx.drawImage(this.room, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h)
+      const room = this.litRoomLayer
+      ctx.drawImage(room, clip.x, clip.y, clip.w, clip.h, clip.x, clip.y, clip.w, clip.h)
     } else {
-      ctx.drawImage(this.room, 0, 0)
+      ctx.drawImage(this.litRoomLayer, 0, 0)
     }
     const paint = (from: number, to: number): void => {
       for (let i = from; i < to; i++) {
@@ -264,10 +312,11 @@ export class WorldRenderer {
       }
       ctx.globalAlpha = 1
     }
-    // Room tints, characters and props.
+    // Room tints, characters and props. Lighting (office-life US-005, ADR-005 §5) is already in
+    // their images: the lit room layer and the tinted character / prop images; the waiting
+    // cluster tints and selection outlines among them are untinted.
     paint(0, cues)
-    // Lighting pass (office-life US-005, ADR-005 §5) goes here: after everything in the room,
-    // before the attention cues, so markers are never tinted.
+    // Attention markers: untinted, over everything.
     paint(cues, items.length)
     if (clip) ctx.restore()
   }

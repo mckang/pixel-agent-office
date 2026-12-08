@@ -147,6 +147,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'getPrefs',
     'getState',
     'getStatus',
+    // appEnv pins the lighting to noon (PIXEL_OFFICE_LOCAL_TIME, scene gate; office-life US-005).
+    'localTime',
     'muteSession',
     'onEvent',
     'onPrefs',
