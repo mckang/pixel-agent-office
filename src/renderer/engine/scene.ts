@@ -158,6 +158,11 @@ export interface SceneSummary {
     screenOn: boolean
     /** Attention cue of the character's session (`quiet` = drawn dimmed), or null. */
     attention: string | null
+    /**
+     * Idle routine (office-life US-003): `none` (no break), or the break's kind while walking
+     * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`).
+     */
+    routine: string
   }[]
   labels: Label[]
   /**

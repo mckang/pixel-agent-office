@@ -15,7 +15,8 @@ import {
   readToken,
   socketPathOf,
   waitSettled,
-  type LaunchedApp
+  type LaunchedApp,
+  NO_BREAKS
 } from './helpers'
 
 let launched: LaunchedApp | undefined
@@ -49,7 +50,8 @@ function consoleErrors(userDataDir: string): string[] {
 }
 
 async function start(): Promise<Page> {
-  launched = await launchApp()
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  launched = await launchApp({ prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   await expect(window.getByRole('status')).toHaveText(
     listeningStatus(launched.port, socketPathOf(launched.userDataDir))

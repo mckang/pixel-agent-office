@@ -200,6 +200,14 @@ export const LOUNGE_SOFA: Furniture = {
 export const LOUNGE_FURNITURE: readonly Furniture[] = [LOUNGE_COUNTER, LOUNGE_COOLER, LOUNGE_SOFA]
 
 /**
+ * World px a character seated on the sofa (sitUp) is drawn lower than on a chair: sunk into the
+ * cushions, head and shoulders above the backrest. It also keeps the frame (top at world y 232)
+ * clear of the lower clusters' nameplates, whose box ends at y 232 at scale 1 / dpr 2 (US-002
+ * QA F1, US-004 m15).
+ */
+export const SOFA_SIT_DY = 6
+
+/**
  * Lounge spots in a fixed order (index = the `spot` of a `{ kind: 'place', place: 'LOUNGE' }`
  * walk target): coffee ×2 either side of the counter, cooler ×1 left of it, sofa ×2 on its seats.
  */

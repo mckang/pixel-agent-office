@@ -19,13 +19,19 @@
 // src/shared/attention.ts) are marked so the renderers draw them dimmed (`setQuietSessions`).
 // glanceability US-001: the blocked characters of a session waiting for an approval carry a
 // pulsing marker, and its nameplate the wait age (`setSessionAttention`).
-import type { OfficeState } from '../../shared/types'
+// office-life US-003: resting characters take breaks (routines.ts): the routine picks a lounge
+// spot or an aisle tile, the sim walks there and back with the same targets / A* as everything
+// else. Any change that ends the rest (a tool, a prompt, an approval, quiet / stale, ambient life
+// off) cancels the break and the normal target applies at once.
+import type { OfficeState, SessionState } from '../../shared/types'
 import { DEFAULT_AMBIENT, sameAmbient, type AmbientSettings } from './ambient'
 import {
   CLUSTERS,
   DOOR_TILE,
+  LOUNGE_SPOTS,
   PLACES,
   POSITION_OFFSETS,
+  SOFA_SIT_DY,
   TILE,
   type Place,
   type PlaceKind,
@@ -47,6 +53,20 @@ import {
 } from './seating'
 import { nameplateText } from './text'
 import { markerFrame, timeToNextPulse } from './cues'
+import {
+  WANDER_TILES,
+  cancelRoutine,
+  createRoutine,
+  heldSpot,
+  heldTile,
+  isResting,
+  routineGoal,
+  spotsOf,
+  updateRoutine,
+  type Availability,
+  type Routine,
+  type RoutineGoal
+} from './routines'
 
 /**
  * `entering`: walking from the door to the seat. `seated`: at the seat (or overflow spot).
@@ -58,9 +78,15 @@ export type CharacterState =
 
 export type Facing = 'up' | 'down' | 'left' | 'right'
 
-/** Where a character is headed: its seat, a standing spot at a place, or out of the door. */
+/**
+ * Where a character is headed: its seat, a standing spot at a place, an aisle tile (a wandering
+ * break, US-003), or out of the door.
+ */
 export type Target =
-  { kind: 'home' } | { kind: 'place'; place: PlaceKind; spot: number } | { kind: 'door' }
+  | { kind: 'home' }
+  | { kind: 'place'; place: PlaceKind; spot: number }
+  | { kind: 'tile'; tile: Tile }
+  | { kind: 'door' }
 
 /** Where the agent's state wants the character: its desk, a place, or gone (out the door). */
 export type Want = ActionPlace | 'door'
@@ -149,6 +175,10 @@ export interface Character {
   attention: CharacterAttention
   /** Approval marker frame (0 / 1, pulsing) while `attention === 'waiting'`, else -1. */
   marker: number
+  /** The session's status and wait as of the latest snapshot (routine eligibility, US-003). */
+  session: Pick<SessionState, 'status' | 'waiting'> | undefined
+  /** Idle routine (office-life US-003). */
+  routine: Routine
 }
 
 /** Per-character attention cue (glanceability design §3). */
@@ -197,6 +227,34 @@ export interface World {
   waits: ReadonlyMap<string, string>
   /** Effective ambient settings (office-life US-007); set by `setAmbient`. */
   ambient: AmbientSettings
+  /** A routine update threw: routines stay off for the rest of the run (design §11). */
+  routinesOff: boolean
+  /**
+   * Clock of the idle routines' timers (rest delay, linger, cooldown), seconds. Runs at
+   * `routineSpeed` × the sim clock; equals `time` unless an E2E probe sped it up.
+   */
+  routineTime: number
+  /** 1 normally; > 1 only from the scene-probe-gated E2E probe (`setRoutineSpeed`). */
+  routineSpeed: number
+  /** The error to report from the next `step` (the loop logs it), then cleared. */
+  routineError: unknown
+}
+
+/** Upper bound of `setRoutineSpeed`. */
+export const MAX_ROUTINE_SPEED = 100
+
+/**
+ * E2E only (scene probe gate in OfficeView): routine timers run `speed` × faster so a break can
+ * be observed without waiting 20 s of real time. Walking, animation and every other timer keep
+ * the sim clock. Non-finite values are ignored; clamped to [1, MAX_ROUTINE_SPEED]. True when it
+ * changed.
+ */
+export function setRoutineSpeed(world: World, speed: number): boolean {
+  if (typeof speed !== 'number' || !Number.isFinite(speed)) return false
+  const next = Math.min(MAX_ROUTINE_SPEED, Math.max(1, speed))
+  if (next === world.routineSpeed) return false
+  world.routineSpeed = next
+  return true
 }
 
 /** Idle cycle: frame 0 for most of it, frame 1 (bob + blink) briefly. */
@@ -218,14 +276,17 @@ export function createWorld(): World {
     labelsVersion: 0,
     quiet: new Set(),
     waits: new Map(),
-    ambient: { ...DEFAULT_AMBIENT }
+    ambient: { ...DEFAULT_AMBIENT },
+    routinesOff: false,
+    routineError: undefined,
+    routineTime: 0,
+    routineSpeed: 1
   }
 }
 
 /**
  * Stores the effective ambient settings (office-life US-007; from prefs + Reduce motion). True
- * when they changed. Nothing reads them yet: routines, effects, lighting and sound (US-002..008)
- * do.
+ * when they changed. `life` off ends breaks in progress at the next step (US-003).
  */
 export function setAmbient(world: World, next: AmbientSettings): boolean {
   if (sameAmbient(world.ambient, next)) return false
@@ -343,11 +404,36 @@ function freeSpot(world: World, self: Character, place: PlaceKind): number {
 function sameTarget(a: Target, b: Target): boolean {
   if (a.kind !== b.kind) return false
   if (a.kind === 'place' && b.kind === 'place') return a.place === b.place && a.spot === b.spot
+  if (a.kind === 'tile' && b.kind === 'tile') return a.tile.x === b.tile.x && a.tile.y === b.tile.y
   return true
+}
+
+/** Lounge spots and aisle tiles are only ever routine goals (never a tool's place). */
+function isRoutineTarget(t: Target): boolean {
+  return t.kind === 'tile' || (t.kind === 'place' && t.place === 'LOUNGE')
+}
+
+function goalTarget(goal: RoutineGoal): Target {
+  return goal.kind === 'wander'
+    ? { kind: 'tile', tile: goal.tile }
+    : { kind: 'place', place: 'LOUNGE', spot: goal.spot }
+}
+
+/** On a sofa seat (sits there: sitUp, sunk into the cushions). */
+function onSofa(c: Character): boolean {
+  return (
+    c.state === 'atPlace' &&
+    c.target.kind === 'place' &&
+    c.target.place === 'LOUNGE' &&
+    LOUNGE_SPOTS[c.target.spot]?.use === 'sofa'
+  )
 }
 
 function destOf(c: Character, target: Target): { tile: Tile; x: number; y: number } {
   if (target.kind === 'place') return placeSpot(target.place, target.spot)
+  if (target.kind === 'tile') {
+    return { tile: target.tile, x: target.tile.x * TILE, y: target.tile.y * TILE }
+  }
   if (target.kind === 'door') {
     return { tile: DOOR_TILE, x: DOOR_TILE.x * TILE, y: DOOR_TILE.y * TILE }
   }
@@ -364,7 +450,62 @@ function desiredTarget(world: World, c: Character): Target {
   if (c.state === 'atPlace' && c.target.kind === 'place' && world.time < c.lingerUntil) {
     return c.target
   }
+  const goal = routineGoal(c.routine)
+  if (goal) return goalTarget(goal)
   return HOME
+}
+
+/** Lounge spots and aisle tiles nobody else holds or is headed to (US-003 reservation). */
+function availability(world: World, self: Character): Availability {
+  const spots = new Set<number>()
+  const tiles = new Set<string>()
+  for (const c of world.characters.values()) {
+    if (c === self) continue
+    const spot = heldSpot(c.routine)
+    if (spot !== undefined) spots.add(spot)
+    if (c.target.kind === 'place' && c.target.place === 'LOUNGE') spots.add(c.target.spot)
+    const tile = heldTile(c.routine) ?? (c.target.kind === 'tile' ? c.target.tile : undefined)
+    if (tile) tiles.add(`${tile.x},${tile.y}`)
+  }
+  return {
+    freeSpots: (use) => spotsOf(use).filter((i) => !spots.has(i)),
+    freeTiles: () => WANDER_TILES.filter((t) => !tiles.has(`${t.x},${t.y}`))
+  }
+}
+
+/**
+ * Advances the character's routine (US-003) from its agent's state, the session cues and the
+ * ambient settings. A throw turns routines off for the rest of the run (every break ends; the
+ * error is reported from the next `step`).
+ */
+function updateRoutineOf(world: World, c: Character): void {
+  if (world.routinesOff) {
+    if (c.routine.phase !== 'seated') cancelRoutine(c.routine)
+    return
+  }
+  try {
+    const resting = isResting({
+      present: c.present,
+      session: c.session,
+      noTool: c.action === 'idle',
+      raisedHand: c.raisedHand,
+      quiet: world.quiet.has(c.sessionId),
+      life: world.ambient.life
+    })
+    const goal = routineGoal(c.routine)
+    const arrived =
+      c.state === 'atPlace' && goal !== undefined && sameTarget(c.target, goalTarget(goal))
+    updateRoutine(
+      c.routine,
+      world.routineTime,
+      { resting, seated: c.state === 'seated' && c.target.kind === 'home', arrived },
+      availability(world, c)
+    )
+  } catch (error) {
+    world.routinesOff = true
+    world.routineError ??= error
+    for (const other of world.characters.values()) cancelRoutine(other.routine)
+  }
 }
 
 /** Plans the walk to `target` from where the character is (finishing its current step first). */
@@ -375,7 +516,7 @@ function setRoute(world: World, c: Character, target: Target): void {
   c.state =
     target.kind === 'door'
       ? 'leaving'
-      : target.kind === 'place'
+      : target.kind === 'place' || target.kind === 'tile'
         ? 'walkingToPlace'
         : c.state === 'entering'
           ? 'entering'
@@ -428,10 +569,12 @@ function expireChurn(world: World, c: Character): void {
  * Heads for `target`. Mid-walk goal changes build a churn streak; the character snaps to its
  * seat only when the streak has lasted `CHURN_SNAP_S` and holds at least `CHURN_MIN_CHANGES`
  * changes within that window — an ordinary tool start / end during a long walk turns it around.
+ * Changes to or from a break's goal (US-003) are not churn.
  */
 function retarget(world: World, c: Character, target: Target): void {
   if (sameTarget(c.target, target)) return
-  if (isWalking(c.state) && target.kind !== 'door') {
+  const routine = isRoutineTarget(c.target) || isRoutineTarget(target)
+  if (isWalking(c.state) && target.kind !== 'door' && !routine) {
     expireChurn(world, c)
     if (c.churnStart === undefined) c.churnStart = world.time
     const since = world.time - CHURN_SNAP_S
@@ -458,6 +601,9 @@ function arrive(world: World, c: Character): void {
   if (c.target.kind === 'place') {
     c.state = 'atPlace'
     c.facing = placeFacing(c.target.place, c.target.spot)
+  } else if (c.target.kind === 'tile') {
+    // A wandering break: stands where it stopped, facing the way it walked.
+    c.state = 'atPlace'
   } else {
     c.state = 'seated'
     c.facing = c.home.pose === 'sitDown' || c.home.pose === 'standDown' ? 'down' : 'up'
@@ -501,6 +647,10 @@ function updateLook(world: World, c: Character): boolean {
     pose = walkPose(c.facing)
     flip = c.facing === 'left'
     anim = c.raisedHand ? 'walkRaise' : 'walk'
+  } else if (onSofa(c)) {
+    // US-003: seated on the sofa, back to the viewer (sunk in: see SOFA_SIT_DY).
+    pose = 'sitUp'
+    anim = placeAnim(c)
   } else if (c.state === 'atPlace') {
     // Facing the furniture: up at the rack / bookshelf, sideways at a lounge machine (US-002).
     pose = walkPose(c.facing)
@@ -514,7 +664,7 @@ function updateLook(world: World, c: Character): boolean {
   const frame = animFrame(anim, world.time, c.phase)
   const marker = c.attention === 'waiting' ? markerFrame(world.time) : -1
   const x = Math.round(c.px)
-  const y = Math.round(c.py)
+  const y = Math.round(c.py) + (onSofa(c) ? SOFA_SIT_DY : 0)
   const changed =
     pose !== c.pose ||
     flip !== c.flip ||
@@ -583,7 +733,9 @@ function spawn(
     frame: 0,
     bubble: undefined,
     attention: null,
-    marker: -1
+    marker: -1,
+    session: undefined,
+    routine: createRoutine(key)
   }
   world.characters.set(key, c)
   return c
@@ -645,6 +797,7 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
       c.palette = world.palettes.get(sessionId) ?? c.palette
       c.action = agentAction(agent)
       c.raisedHand = isHandRaised(session, agentId, c.isMain)
+      c.session = session && { status: session.status, waiting: session.waiting }
       c.bubble = bubbleText(c, agent, session)
       c.attention = attentionFor(world, c)
       if (c.cluster !== cluster || seatKey(c.seat) !== seatKey(seat)) {
@@ -657,6 +810,8 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
       const want: Want = placeFor(c.action)
       if (c.want !== want && c.state === 'atPlace') c.lingerUntil = world.time + PLACE_LINGER_S
       c.want = want
+      // Interrupt (US-003): a snapshot that ends the rest cancels the break before the target.
+      updateRoutineOf(world, c)
       const target = desiredTarget(world, c)
       if (spawned && !initial) setRoute(world, c, target)
       else retarget(world, c, target)
@@ -671,6 +826,7 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
     c.raisedHand = false
     c.bubble = undefined
     c.attention = null
+    cancelRoutine(c.routine)
     retarget(world, c, DOOR)
     if (world.characters.has(c.key)) updateLook(world, c)
   }
@@ -754,6 +910,7 @@ export function waitingClusters(world: World): number[] {
 export function step(world: World, dt: number): boolean {
   const seconds = Math.max(0, dt)
   world.time += seconds
+  world.routineTime += seconds * world.routineSpeed
   let changed = false
   for (const c of [...world.characters.values()]) {
     expireChurn(world, c)
@@ -762,6 +919,7 @@ export function step(world: World, dt: number): boolean {
       changed = true
       continue
     }
+    updateRoutineOf(world, c)
     const target = desiredTarget(world, c)
     if (!sameTarget(target, c.target)) {
       retarget(world, c, target)
@@ -777,6 +935,11 @@ export function step(world: World, dt: number): boolean {
     changed = true
   }
   if (changed) world.version++
+  const error = world.routineError
+  if (error !== undefined) {
+    world.routineError = undefined
+    throw error
+  }
   return changed
 }
 
@@ -838,6 +1001,11 @@ export function timeUntilChange(world: World): number {
     }
     if (c.state === 'atPlace' && c.lingerUntil > world.time) {
       next = Math.min(next, c.lingerUntil - world.time)
+    }
+    // Rest / cooldown end, end of lingering at a break spot (US-003).
+    const due = c.routine.due
+    if (due !== undefined && due > world.routineTime) {
+      next = Math.min(next, (due - world.routineTime) / world.routineSpeed)
     }
   }
   return next

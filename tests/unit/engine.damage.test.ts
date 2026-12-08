@@ -10,6 +10,7 @@ import {
   CLUSTERS,
   LOUNGE_SOFA,
   LOUNGE_SPOTS,
+  SOFA_SIT_DY,
   TILE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -757,5 +758,104 @@ describe('lounge corner (office-life US-002): sofa back prop and partial redraws
       }
       expect(pair.partialDraws()).toBeGreaterThan(draws / 3)
     })
+  }
+})
+
+// --- office-life US-003: idle routines -----------------------------------------------------------
+
+describe('idle routines (office-life US-003): characters on breaks redraw partially, equal to full', () => {
+  it('a character seated on the sofa (sunk in) stays visible above the backrest, which covers it', () => {
+    const sofaAt = loungeSpriteAt(LOUNGE_SOFA, SOFA)
+    const rgbAt = (ctx: FakeContext, x: number, y: number): number[] => {
+      const i = (y * WORLD_WIDTH + x) * 4
+      return Array.from(ctx.data.subarray(i, i + 3))
+    }
+    for (const spot of LOUNGE_SPOTS.filter((s) => s.use === 'sofa')) {
+      const empty = setup()
+      empty.renderer.draw(empty.target, [])
+      const { renderer, ctx, target } = setup()
+      const x = spot.tile.x * TILE
+      const y = spot.tile.y * TILE + SOFA_SIT_DY
+      renderer.draw(target, [
+        character('sofa', { pose: 'sitUp', x, y, sortY: sortYFor('sitUp', y) })
+      ])
+      for (let sy = 0; sy < SOFA_BACK.h; sy++) {
+        for (let sx = 0; sx < SOFA_BACK.w; sx++) {
+          const key = SOFA_BACK.rows[sy][sx]
+          if (key === '.') continue
+          expect(rgbAt(ctx, sofaAt.x + sx, sofaAt.y + sy)).toEqual(hexToRgb(PALETTE[key]))
+        }
+      }
+      let visible = 0
+      for (let py = y - 14; py < sofaAt.y + SOFA_BACK_ROW; py++) {
+        for (let px = x; px < x + TILE; px++) {
+          if (rgbAt(ctx, px, py).join() !== rgbAt(empty.ctx, px, py).join()) visible++
+        }
+      }
+      expect(visible).toBeGreaterThan(20)
+    }
+  })
+
+  for (const scale of [1, 2]) {
+    it(`12 resting characters taking breaks for 2 minutes: partial equals full (scale ${scale})`, () => {
+      const agentsOf = (n: number): Record<string, AgentState> =>
+        Object.fromEntries(
+          Array.from({ length: n }, (_, i) => {
+            const id = i === 0 ? 'main' : `sub-${i}`
+            return [id, { id, type: i === 0 ? 'main' : 'helper', isMain: i === 0, startedAt: i }]
+          })
+        )
+      const session = (id: string, extra: Partial<SessionState> = {}): SessionState => ({
+        id,
+        project: `proj-${id}`,
+        status: 'idle',
+        agents: agentsOf(4),
+        lastEventAt: 1,
+        ...extra
+      })
+      const snapshot = (...sessions: SessionState[]): OfficeState => ({
+        sessions: Object.fromEntries(sessions.map((s) => [s.id, s])),
+        updatedAt: 1
+      })
+      const world = createWorld()
+      reconcile(world, snapshot(session('a'), session('b'), session('c')))
+      const pair = twins(scale)
+      let draws = 0
+      let onBreak = 0
+      let sofa = 0
+      let version = -1
+      for (let i = 0; i < 120 * 60; i++) {
+        if (i === 90 * 60) {
+          // An approval mid-run: session b's main walks back with the hand up.
+          reconcile(
+            world,
+            snapshot(
+              session('a'),
+              session('b', {
+                status: 'working',
+                waiting: 'approval',
+                waitingSince: 1,
+                approval: { agentIds: ['main'], tools: [] }
+              }),
+              session('c')
+            )
+          )
+          setSessionAttention(world, new Set(), new Map([['b', '0:00']]))
+        }
+        step(world, 1 / 60)
+        // Draw at ~8 fps (unfocused cadence) whenever the world changed.
+        if (world.version === version || i % 8 !== 0) continue
+        version = world.version
+        const chars = [...world.characters.values()]
+        if (chars.some((c) => c.routine.phase !== 'seated')) onBreak++
+        if (chars.some((c) => c.pose === 'sitUp' && c.state === 'atPlace')) sofa++
+        pair.draw(chars, waitingClusters(world), new Set(i % 400 < 100 ? ['a/main'] : []))
+        draws++
+      }
+      expect(draws).toBeGreaterThan(400)
+      expect(onBreak).toBeGreaterThan(draws / 3)
+      expect(sofa).toBeGreaterThan(0)
+      expect(pair.partialDraws()).toBeGreaterThan(draws / 2)
+    }, 30_000)
   }
 })

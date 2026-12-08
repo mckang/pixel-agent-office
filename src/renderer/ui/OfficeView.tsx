@@ -21,6 +21,7 @@ import {
 } from '../engine/render/overlay'
 import type { LayoutSummary, SceneSummary } from '../engine/scene'
 import { LOUNGE_SPOTS } from '../engine/layout'
+import { routineKind } from '../engine/routines'
 import { WorldRenderer } from '../engine/render/world'
 import { redrawRatios } from '../engine/render/damage'
 import {
@@ -28,6 +29,7 @@ import {
   createWorld,
   reconcile,
   setAmbient,
+  setRoutineSpeed,
   setSessionAttention,
   step,
   timeUntilChange,
@@ -72,8 +74,8 @@ import { outlinedKeys, selection } from './selection'
  * glanceability US-008: bubbles avoid the heads (and `!` markers) of characters standing still
  * when they can; `hideTargets` (preference) shows the tool name only in bubbles.
  * office-life US-007: the ambient settings (preferences + `prefers-reduced-motion`, both live)
- * are stored on the world with `setAmbient`; no visible effect until the ambient features read
- * them.
+ * are stored on the world with `setAmbient`. US-003: ambient life gates the idle routines (off →
+ * breaks in progress end and characters walk back).
  */
 export function OfficeView({
   obstacleRef,
@@ -292,7 +294,8 @@ export function OfficeView({
     const ambient = createAmbientSource(
       { api: window.pixelOffice, matchMedia: (query) => window.matchMedia(query) },
       (state) => {
-        setAmbient(scene, state.settings)
+        // Life turned off ends breaks in progress (US-003): step soon so they walk back.
+        if (setAmbient(scene, state.settings)) loop.markDirty()
       }
     )
     setAmbient(scene, ambient.current().settings)
@@ -345,7 +348,8 @@ export function OfficeView({
             anim: c.anim,
             raisedHand: c.raisedHand,
             screenOn: c.screenOn,
-            attention: c.attention
+            attention: c.attention,
+            routine: routineKind(c.routine)
           })),
           labels: labels.map((label) => ({ ...label })),
           // Boxes and kinds only: bubble text (tool names / targets) is never exposed here.
@@ -369,6 +373,16 @@ export function OfficeView({
           loop.catchUp()
           if (refreshAttention(wallNow())) worldStale = true
           loop.markDirty()
+        }
+      })
+      // Idle routine timers (rest delay, linger, cooldown) run this many times faster (office-life
+      // US-003 E2E: breaks without waiting 20 s). Walking keeps its normal speed.
+      Object.defineProperty(world, 'pixelOfficeSetRoutineSpeed', {
+        configurable: true,
+        value: (speed: unknown): void => {
+          if (typeof speed !== 'number') return
+          loop.catchUp()
+          if (setRoutineSpeed(scene, speed)) loop.markDirty()
         }
       })
       // What the world renderer's draws redrew (office-life US-001: partial redraws).

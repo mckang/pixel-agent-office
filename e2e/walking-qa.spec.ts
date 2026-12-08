@@ -48,7 +48,8 @@ import {
   readToken,
   socketPathOf,
   waitSettled,
-  type LaunchedApp
+  type LaunchedApp,
+  NO_BREAKS
 } from './helpers'
 
 const EVIDENCE_DIR = join(projectRoot, '.10x', 'evidence', 'office-renderer')
@@ -68,7 +69,8 @@ const canvas = (window: Page): Locator => window.getByTestId('office-canvas')
 
 async function start(env?: Record<string, string>): Promise<Page> {
   errors.length = 0
-  launched = await launchApp(env ? { env } : {})
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  launched = await launchApp({ ...(env ? { env } : {}), prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   window.on('pageerror', (error) => errors.push(String(error)))
   window.on('console', (message) => {

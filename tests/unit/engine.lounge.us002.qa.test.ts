@@ -21,6 +21,7 @@ import {
   LOUNGE_SOFA,
   LOUNGE_SPOTS,
   PLACES,
+  SOFA_SIT_DY,
   TILE,
   type Tile
 } from '../../src/renderer/engine/layout'
@@ -62,12 +63,16 @@ interface SpriteBox {
   h: number
 }
 
+/** US-003: a character seated on the sofa is drawn SOFA_SIT_DY lower (sunk in; F1 fix). */
+const sinkOf = (use: string, pose: Pose): number =>
+  use === 'sofa' && (pose === 'sitUp' || pose === 'sitDown') ? SOFA_SIT_DY : 0
+
 function spotBoxes(poses: (use: string) => readonly Pose[]): SpriteBox[] {
   return LOUNGE_SPOTS.flatMap((spot) =>
     poses(spot.use).map((pose) => ({
       what: `${spot.use} ${key(spot.tile)} ${pose}`,
       x: spot.tile.x * TILE + POSE_OFFSET[pose].x,
-      y: spot.tile.y * TILE + POSE_OFFSET[pose].y,
+      y: spot.tile.y * TILE + sinkOf(spot.use, pose) + POSE_OFFSET[pose].y,
       w: CHARACTER_WIDTH,
       h: CHARACTER_HEIGHT
     }))
@@ -123,16 +128,14 @@ describe('QA US-002: nameplates never cover a character at a lounge spot', () =>
 
   // QA finding US-002 F1: at scale 1 with dpr >= 1.5 (a small window on a Retina display) the
   // nameplate font grows to 17-22 device px, so cluster 7's label box reaches world y 228 / 232,
-  // while a sofa sitter in sitUp has its head from y 226 (tile 15 * 16 - 14). Expected to fail
-  // until the label / spot geometry is fixed (US-003, which seats characters on the sofa).
+  // while a sofa sitter in sitUp had its head from y 226 (tile 15 * 16 - 14). Fixed in US-003:
+  // sofa sitters are drawn SOFA_SIT_DY (6) px lower, frame top at y 232.
   for (const [scale, dpr] of COMBOS) {
     const known = scale === 1 && dpr >= 1.5
     const name = `scale ${scale} dpr ${dpr}: no label box hits a character seated on the sofa`
-    const body = (): void => {
+    it(known ? `F1 ${name}` : name, () => {
       expect(coveredAt(scale, dpr, spotBoxes(SEATED))).toEqual([])
-    }
-    if (known) it.fails(`F1 ${name}`, body)
-    else it(name, body)
+    })
   }
 })
 
@@ -208,7 +211,8 @@ const office = (...sessions: SessionState[]): OfficeState => ({
 })
 
 describe('QA US-002: the sim walks characters to LOUNGE spots (as US-003 will)', () => {
-  it('five characters sent to LOUNGE take the five spots, face their machine or the room', () => {
+  // US-003: a character on a sofa seat sits (sitUp, drawn SOFA_SIT_DY lower, seated sort key).
+  it('five characters sent to LOUNGE take the five spots, face their machine or sit on the sofa', () => {
     const world = createWorld()
     const ids = ['main', 'h1', 'h2', 'h3', 'h4']
     reconcile(world, office(session('a', ids.map(agent))))
@@ -229,16 +233,29 @@ describe('QA US-002: the sim walks characters to LOUNGE spots (as US-003 will)',
     for (const c of chars) {
       expect(c.state, c.key).toBe('atPlace')
       expect(c.target.kind).toBe('place')
-      const spot = LOUNGE_SPOTS.find((s) => s.tile.x * TILE === c.x && s.tile.y * TILE === c.y)
+      const spot = LOUNGE_SPOTS.find(
+        (s) =>
+          s.tile.x * TILE === c.x && s.tile.y * TILE + (s.use === 'sofa' ? SOFA_SIT_DY : 0) === c.y
+      )
       expect(spot, `${c.key} at ${c.x},${c.y}`).toBeDefined()
       seen.set(key(spot!.tile), c)
       expect(c.facing, c.key).toBe(spot!.facing)
       const pose =
-        spot!.facing === 'up' ? 'standUp' : spot!.facing === 'down' ? 'standDown' : 'standSide'
+        spot!.use === 'sofa'
+          ? 'sitUp'
+          : spot!.facing === 'up'
+            ? 'standUp'
+            : spot!.facing === 'down'
+              ? 'standDown'
+              : 'standSide'
       expect(c.pose, c.key).toBe(pose)
       expect(c.flip, c.key).toBe(spot!.facing === 'left')
-      // Standing still: feet sort key at the tile bottom (the sofa back draws over the legs).
-      expect(c.sortY).toBe(c.y + 15)
+      // Standing still: feet sort key at the tile bottom; seated on the sofa: mid-tile, below
+      // the SOFA_BACK prop's (tile + 15), so the backrest draws over the lower body.
+      if (spot!.use === 'sofa') {
+        expect(c.sortY).toBe(c.y + 8)
+        expect(c.sortY).toBeLessThan(spot!.tile.y * TILE + 15)
+      } else expect(c.sortY).toBe(c.y + 15)
     }
     expect(seen.size).toBe(LOUNGE_SPOTS.length)
   })

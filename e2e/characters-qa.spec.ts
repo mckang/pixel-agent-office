@@ -429,7 +429,8 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
     'view'
   ])
   // US-003 added the per-character action fields (action names, never tool names or targets);
-  // US-004 the walking state and facing; glanceability US-002 the attention cue.
+  // US-004 the walking state and facing; glanceability US-002 the attention cue; office-life
+  // US-003 the idle routine kind (an enum).
   expect(result.charKeys).toEqual(
     [
       'action',
@@ -442,6 +443,7 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
       'palette',
       'pose',
       'raisedHand',
+      'routine',
       'screenOn',
       'seat',
       'sessionId',

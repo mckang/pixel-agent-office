@@ -7,8 +7,13 @@
 // a partial redraw uploads one rect per drawImage, or none when nothing changed.
 //
 // - AC2 (regression): visible + unfocused, nothing animates → no ticks, no draws.
-// - AC3: 5 resting agents, visible + unfocused, 60 s → renderer CPU median ≤ 3 %.
-// - AC5: approval pulse → partial-only redrawn ratio ≤ 0.02.
+// - AC3: 5 resting agents, visible + unfocused, 60 s → renderer CPU median ≤ 4 %. Since US-003
+//   (AC8) the resting agents take breaks (real timings: first after 20 ± 5 s) and the window
+//   starts once one is on a break, so it includes walking to / lingering at / returning from the
+//   lounge; breaks are counted in the window and must have happened. Budget ≤ 4 % (design §1,
+//   relaxed from 3 % by the user on 2026-12-08: walking breaks measured 2.65–3.0 %).
+// - AC5: approval pulse → partial-only redrawn ratio ≤ 0.02 (Ambient life off first, so only the
+//   pulse animates — the case this budget is about; breaks are covered by AC3).
 // - AC6: demo (20 working characters) focused → frame p95 ≤ 4 ms.
 // - AC1: demo visible + unfocused → tick interval 100–150 ms, partial-only redrawn ratio ≤ 0.1.
 // - AC4: demo hidden (60 s) and minimised (30 s) → renderer CPU median ≤ 1 %, main sends no
@@ -37,7 +42,11 @@ import {
 } from './inspected'
 
 /** Budgets from the story's acceptance criteria (not tighter: launches vary 0.6–2.2 % CPU). */
-const VISIBLE_IDLE_CPU = 3
+/**
+ * Visible + unfocused, 5 resting agents: ≤ 4 % (design §1). Relaxed from 3 % by the user on
+ * 2026-12-08 after office-life US-003 measured 2.65–3.0 % with agents walking on breaks.
+ */
+const VISIBLE_IDLE_CPU = 4
 const HIDDEN_CPU = 1
 const FRAME_P95_MS = 4
 const AC1_PARTIAL_RATIO = 0.1
@@ -75,6 +84,25 @@ const INSTRUMENT = `(() => {
   })
   return true
 })()`
+
+// US-003 AC8: once a second, which characters are on a break (cheap; 5 characters).
+const BREAK_SAMPLER = `(() => {
+  const c = ${CANVAS}
+  const b = (window.__olBreaks = { samples: 0, samplesOnBreak: 0, keys: [] })
+  setInterval(() => {
+    const on = c.pixelOfficeScene.characters.filter((x) => x.routine !== 'none')
+    b.samples++
+    if (on.length > 0) b.samplesOnBreak++
+    for (const x of on) if (!b.keys.includes(x.key)) b.keys.push(x.key)
+  }, 1000)
+  return true
+})()`
+
+interface BreakCounts {
+  samples: number
+  samplesOnBreak: number
+  keys: string[]
+}
 
 interface PageState {
   ticks: number
@@ -165,8 +193,8 @@ async function waitSettled(a: Inspected): Promise<void> {
 
 const results: Record<string, unknown> = {}
 
-test('US-001 AC2/AC3/AC5: unfocused idle office — no draws when nothing animates, 5 resting agents ≤ 3 % CPU, approval pulse redrawn partially @perf', async () => {
-  test.setTimeout(180_000)
+test('US-001 AC2/AC3/AC5 + US-003 AC8: unfocused idle office — no draws when nothing animates, 5 resting agents on breaks ≤ 4 % CPU, approval pulse redrawn partially @perf', async () => {
+  test.setTimeout(240_000)
   app = await spawnInspected()
   const a = app
   await waitForOffice(a)
@@ -195,17 +223,29 @@ test('US-001 AC2/AC3/AC5: unfocused idle office — no draws when nothing animat
     const body = hookEvent('SubagentStart', { agent_id: `sub-${id}`, agent_type: 'Explore' })
     expect((await postEvent(a.port, token, body)).status).toBe(202)
   }
+  // The turn is over (session idle): resting in the US-003 sense, so they take breaks.
+  expect((await postEvent(a.port, token, hookEvent('Stop'))).status).toBe(202)
   await expect.poll(async () => (await pageState(a)).characters, { timeout: 15_000 }).toBe(5)
-  await waitSettled(a)
-  await sleep(1_000)
+  expect((await scene(a)).ambient).toMatchObject({ life: true, prefsKnown: true })
+  // US-003 AC8: measure while the resting agents take breaks (real routine timings).
+  await expect
+    .poll(async () => (await scene(a)).characters.some((c) => c.routine !== 'none'), {
+      timeout: 40_000,
+      intervals: [500],
+      message: 'no resting agent took a break'
+    })
+    .toBe(true)
+  await inPage(a, BREAK_SAMPLER)
   const r0 = await pageState(a)
   expect(r0.vis).toBe('visible')
   expect(r0.focus).toBe(false)
   const restingCpu = await cpuSamples(pid, 6)
   const r1 = await pageState(a)
+  const breaks = await inPage<BreakCounts>(a, `window.__olBreaks`)
   const resting = {
     cpuSamples: restingCpu,
     cpuMedian: median(restingCpu),
+    breaks,
     ...redrawBetween(r0, r1)
   }
   console.log('[office-life US-001 AC3] 5 resting, unfocused:', JSON.stringify(resting))
@@ -214,7 +254,15 @@ test('US-001 AC2/AC3/AC5: unfocused idle office — no draws when nothing animat
   expect(r1.vis).toBe('visible')
   expect(r1.focus).toBe(false)
   expect(resting.draws).toBeGreaterThan(0)
+  // Breaks were going on in the window: someone was away from the desk most of the time and
+  // several agents went on a break.
+  expect(breaks.samplesOnBreak).toBeGreaterThan(breaks.samples / 2)
+  expect(breaks.keys.length).toBeGreaterThanOrEqual(3)
   expect(resting.cpuMedian).toBeLessThanOrEqual(VISIBLE_IDLE_CPU)
+
+  // AC5 measures the pulse alone: Ambient life off ends the breaks (everyone walks back).
+  await inPage(a, `window.pixelOffice.setPref('ambientLife', false)`)
+  await expect.poll(async () => (await scene(a)).ambient.life).toBe(false)
 
   // AC5: main waits for an approval → the pulsing marker; only its region is redrawn.
   const edit = hookEvent('PreToolUse', {

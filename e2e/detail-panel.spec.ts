@@ -33,7 +33,9 @@ import {
   projectRoot,
   readToken,
   socketPathOf,
-  waitSettled
+  waitSettled,
+  NO_BREAKS,
+  writePrefs
 } from './helpers'
 
 const EVIDENCE_DIR = join(projectRoot, '.10x', 'evidence', 'glanceability')
@@ -55,6 +57,8 @@ test.afterEach(async () => {
 async function start(dpr?: number): Promise<Page> {
   errors.length = 0
   userDataDir = makeUserDataDir()
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  writePrefs(userDataDir, NO_BREAKS)
   port = await freePort()
   app = await electron.launch({
     args: [...(dpr ? [`--force-device-scale-factor=${dpr}`] : []), projectRoot],
