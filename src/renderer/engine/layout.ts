@@ -17,11 +17,15 @@ export interface Rect extends Tile {
   h: number
 }
 
-export type FurnitureKind = 'desk' | 'chair' | 'bookshelf' | 'rack' | 'plant'
+export type FurnitureKind =
+  'desk' | 'chair' | 'bookshelf' | 'rack' | 'plant' | 'counter' | 'cooler' | 'sofa'
 
 export interface Furniture extends Rect {
   kind: FurnitureKind
-  /** Chairs face the desk they belong to; other furniture faces the room ('down'). */
+  /**
+   * Chairs face the desk they belong to and the sofa faces the room ('up': it stands against the
+   * bottom wall); other furniture faces the viewer ('down').
+   */
   facing: 'up' | 'down'
 }
 
@@ -51,14 +55,29 @@ export interface Cluster {
   nameplatePx: { x: number; y: number }
 }
 
-export type PlaceKind = 'BOOKSHELF' | 'RACK'
+export type PlaceKind = 'BOOKSHELF' | 'RACK' | 'LOUNGE'
 
-export interface Place {
-  kind: PlaceKind
+/** What a lounge spot is for (office-life US-002; idle routines pick one in US-003). */
+export type LoungeUse = 'coffee' | 'cooler' | 'sofa'
+
+/** A standing spot at the bookshelf or the rack. */
+export interface WorkPlace {
+  kind: 'BOOKSHELF' | 'RACK'
   tile: Tile
   /** Direction a character at this place faces (towards the furniture). */
   facing: 'up'
 }
+
+/** A spot in the lounge corner: next to the coffee counter / water cooler, or on the sofa. */
+export interface LoungeSpot {
+  kind: 'LOUNGE'
+  use: LoungeUse
+  tile: Tile
+  /** Direction a character at this spot faces: towards its machine, or into the room (sofa). */
+  facing: 'up' | 'down' | 'left' | 'right'
+}
+
+export type Place = WorkPlace | LoungeSpot
 
 /** Wall rows at the top (the wall face is two tiles tall in the 3/4 view). */
 export const TOP_WALL_ROWS = 2
@@ -143,6 +162,70 @@ export const POSITION_OFFSETS: readonly (readonly [number, number])[] = [
 
 const built = buildClusters()
 
+/*
+ * Lounge corner (office-life US-002, design §5): bottom strip, right side, against the bottom
+ * wall on row 15. The spots are on row 15 too, beside the machines and on the sofa, not on row
+ * 14: row 14 is the aisle under the lower clusters, where their nameplates cover the head of
+ * anyone standing still (US-004 m15). Row 14 stays walkable end to end.
+ */
+const LOUNGE_ROW = BOTTOM_WALL_ROW - 1
+/** Coffee counter (machine + cups), 2 tiles; blocking. */
+export const LOUNGE_COUNTER: Furniture = {
+  kind: 'counter',
+  x: 17,
+  y: LOUNGE_ROW,
+  w: 2,
+  h: 1,
+  facing: 'down'
+}
+/** Water cooler, 1 tile; blocking. */
+export const LOUNGE_COOLER: Furniture = {
+  kind: 'cooler',
+  x: 21,
+  y: LOUNGE_ROW,
+  w: 1,
+  h: 1,
+  facing: 'down'
+}
+/** Two-seat sofa, its back towards the viewer; walkable like chairs (its tiles are the seats). */
+export const LOUNGE_SOFA: Furniture = {
+  kind: 'sofa',
+  x: 23,
+  y: LOUNGE_ROW,
+  w: 2,
+  h: 1,
+  facing: 'up'
+}
+
+export const LOUNGE_FURNITURE: readonly Furniture[] = [LOUNGE_COUNTER, LOUNGE_COOLER, LOUNGE_SOFA]
+
+/**
+ * Lounge spots in a fixed order (index = the `spot` of a `{ kind: 'place', place: 'LOUNGE' }`
+ * walk target): coffee ×2 either side of the counter, cooler ×1 left of it, sofa ×2 on its seats.
+ */
+export const LOUNGE_SPOTS: readonly LoungeSpot[] = [
+  {
+    kind: 'LOUNGE',
+    use: 'coffee',
+    tile: { x: LOUNGE_COUNTER.x - 1, y: LOUNGE_ROW },
+    facing: 'right'
+  },
+  {
+    kind: 'LOUNGE',
+    use: 'coffee',
+    tile: { x: LOUNGE_COUNTER.x + LOUNGE_COUNTER.w, y: LOUNGE_ROW },
+    facing: 'left'
+  },
+  {
+    kind: 'LOUNGE',
+    use: 'cooler',
+    tile: { x: LOUNGE_COOLER.x - 1, y: LOUNGE_ROW },
+    facing: 'right'
+  },
+  { kind: 'LOUNGE', use: 'sofa', tile: { x: LOUNGE_SOFA.x, y: LOUNGE_ROW }, facing: 'up' },
+  { kind: 'LOUNGE', use: 'sofa', tile: { x: LOUNGE_SOFA.x + 1, y: LOUNGE_ROW }, facing: 'up' }
+]
+
 export const CLUSTERS: readonly Cluster[] = built.clusters
 
 /** Decorative plants (blocking). Kept clear of the door, the aisles and the places. */
@@ -154,7 +237,16 @@ export const PLANTS: readonly Furniture[] = [
   { kind: 'plant', x: 15, y: 15, w: 1, h: 1, facing: 'down' }
 ]
 
-export const FURNITURE: readonly Furniture[] = [BOOKSHELF, RACK, ...built.furniture, ...PLANTS]
+export const FURNITURE: readonly Furniture[] = [
+  BOOKSHELF,
+  RACK,
+  ...built.furniture,
+  ...PLANTS,
+  ...LOUNGE_FURNITURE
+]
+
+/** Kinds of furniture a character can stand or sit on (the rest blocks). */
+export const SEATING_KINDS: ReadonlySet<FurnitureKind> = new Set(['chair', 'sofa'])
 
 export const PLACES: readonly Place[] = [
   ...[0, 1, 2, 3].map((i) => ({
@@ -166,7 +258,8 @@ export const PLACES: readonly Place[] = [
     kind: 'RACK' as const,
     tile: { x: RACK.x + i, y: TOP_WALL_ROWS },
     facing: 'up' as const
-  }))
+  })),
+  ...LOUNGE_SPOTS
 ]
 
 export function inBounds(x: number, y: number): boolean {
@@ -188,8 +281,8 @@ function buildWalkable(): Uint8Array {
     for (let x = 0; x < COLS; x++) grid[y * COLS + x] = isWall(x, y) ? 0 : 1
   }
   for (const item of FURNITURE) {
-    // Chairs are walkable: a seated character stands on its chair tile.
-    if (item.kind === 'chair') continue
+    // Chairs (and the sofa) are walkable: a seated character stands on its chair tile.
+    if (SEATING_KINDS.has(item.kind)) continue
     for (let y = item.y; y < item.y + item.h; y++) {
       for (let x = item.x; x < item.x + item.w; x++) grid[y * COLS + x] = 0
     }
@@ -197,7 +290,10 @@ function buildWalkable(): Uint8Array {
   return grid
 }
 
-/** Row-major walkability grid (1 = walkable). Walls, desks, shelves, racks and plants block. */
+/**
+ * Row-major walkability grid (1 = walkable). Walls, desks, shelves, racks, plants and the lounge
+ * counter / cooler block.
+ */
 export const WALKABLE: Readonly<Uint8Array> = buildWalkable()
 
 export function isWalkable(x: number, y: number): boolean {

@@ -15,7 +15,12 @@ import {
 import { clearPathCache, findPath } from '../../src/renderer/engine/path'
 
 const key = (t: Tile): string => `${t.x},${t.y}`
-const CHAIRS = new Set(FURNITURE.filter((f) => f.kind === 'chair').map((f) => key(f)))
+/** Tiles crossed at a cost: chairs and (office-life US-002) the sofa's seats. */
+const CHAIRS = new Set(
+  FURNITURE.filter((f) => f.kind === 'chair' || f.kind === 'sofa').flatMap((f) =>
+    Array.from({ length: f.w }, (_, i) => key({ x: f.x + i, y: f.y }))
+  )
+)
 
 /**
  * BFS distance (steps) between two walkable tiles, or -1. `avoidChairs`: chair tiles other than

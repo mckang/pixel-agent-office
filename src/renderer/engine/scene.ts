@@ -4,8 +4,18 @@
 // behind them: a monitor back in front of a character at a north chair, and a chair backrest in
 // front of a character at a south chair. US-003: the PC of a seat whose character runs a tool is
 // switched on (a lit screen for south seats, a lit monitor back for north seats).
-import { CLUSTERS, TILE } from './layout'
-import { CHAIR_UP_BACK, PC_BACK, PC_BACK_ON, PC_FRONT_ON, type Sprite } from './sprites'
+// office-life US-002: the sofa's backrest is drawn again over a character on the sofa.
+import { CLUSTERS, LOUNGE_SOFA, TILE, type LoungeSpot } from './layout'
+import { loungeSpriteAt } from './room'
+import {
+  CHAIR_UP_BACK,
+  PC_BACK,
+  PC_BACK_ON,
+  PC_FRONT_ON,
+  SOFA,
+  SOFA_BACK,
+  type Sprite
+} from './sprites'
 import type { AmbientSettings } from './ambient'
 import type { Bubble } from './bubbles'
 import type { Label, OverlayView } from './render/overlay'
@@ -19,7 +29,7 @@ export interface Prop {
   sortY: number
 }
 
-/** Same positions as room.ts paintClusters. */
+/** Same positions as room.ts paintClusters (and paintLounge for the sofa back). */
 function buildForegroundProps(): Prop[] {
   const props: Prop[] = []
   for (const cluster of CLUSTERS) {
@@ -42,6 +52,10 @@ function buildForegroundProps(): Prop[] {
       }
     }
   }
+  // Last, so the indexes of the monitor backs above stay put. Covers anyone on the sofa's tiles
+  // (standing: sort key tile + 15, the same as this; seated: less).
+  const sofa = loungeSpriteAt(LOUNGE_SOFA, SOFA)
+  props.push({ sprite: SOFA_BACK, x: sofa.x, y: sofa.y, sortY: LOUNGE_SOFA.y * TILE + 15 })
   return props
 }
 
@@ -161,4 +175,10 @@ export interface SceneSummary {
    * asks for reduced motion and whether the preferences have arrived yet.
    */
   ambient: AmbientSettings & { reducedMotion: boolean; prefsKnown: boolean }
+}
+
+/** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */
+export interface LayoutSummary {
+  /** Lounge spots in LOUNGE_SPOTS order (office-life US-002), tile coordinates. */
+  lounge: { use: LoungeSpot['use']; x: number; y: number; facing: LoungeSpot['facing'] }[]
 }

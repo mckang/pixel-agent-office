@@ -19,7 +19,8 @@ import {
   type Label,
   type OverlayView
 } from '../engine/render/overlay'
-import type { SceneSummary } from '../engine/scene'
+import type { LayoutSummary, SceneSummary } from '../engine/scene'
+import { LOUNGE_SPOTS } from '../engine/layout'
 import { WorldRenderer } from '../engine/render/world'
 import { redrawRatios } from '../engine/render/damage'
 import {
@@ -374,6 +375,18 @@ export function OfficeView({
       Object.defineProperty(world, 'pixelOfficeDrawStats', {
         configurable: true,
         get: () => renderer.drawStats()
+      })
+      // Static room layout facts (office-life US-002): the lounge spots routines walk to.
+      Object.defineProperty(world, 'pixelOfficeLayout', {
+        configurable: true,
+        get: (): LayoutSummary => ({
+          lounge: LOUNGE_SPOTS.map((s) => ({
+            use: s.use,
+            x: s.tile.x,
+            y: s.tile.y,
+            facing: s.facing
+          }))
+        })
       })
       // Makes the next frame's draw throw once (maintenance US-002 AC2 E2E).
       Object.defineProperty(world, 'pixelOfficeFailNextDraw', {

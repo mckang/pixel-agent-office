@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import type { AgentState, OfficeState, SessionState } from '../../src/shared/types'
 import { CLUSTERS, TILE } from '../../src/renderer/engine/layout'
 import { FOREGROUND_PROPS, drawOrder } from '../../src/renderer/engine/scene'
-import { CHAIR_UP_BACK, PC_BACK } from '../../src/renderer/engine/sprites'
+import { CHAIR_UP_BACK, PC_BACK, SOFA_BACK } from '../../src/renderer/engine/sprites'
 import {
   IDLE_CYCLE_S,
   animFrame,
@@ -210,9 +210,10 @@ describe('draw order', () => {
     expect(ys).toEqual([...ys].sort((a, b) => a - b))
   })
 
-  it('has one foreground prop per seat', () => {
-    expect(FOREGROUND_PROPS).toHaveLength(CLUSTERS.length * 4)
+  it('has one foreground prop per seat, plus the sofa back (office-life US-002)', () => {
+    expect(FOREGROUND_PROPS).toHaveLength(CLUSTERS.length * 4 + 1)
     expect(CHAIR_UP_BACK.rows.slice(0, 7).join('')).toMatch(/^\.+$/)
+    expect(FOREGROUND_PROPS.at(-1)?.sprite).toBe(SOFA_BACK)
   })
 })
 

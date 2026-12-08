@@ -27,6 +27,7 @@ import {
   PLACES,
   POSITION_OFFSETS,
   TILE,
+  type Place,
   type PlaceKind,
   type Tile
 } from './layout'
@@ -302,9 +303,13 @@ function facingOf(dx: number, dy: number): Facing {
   return dy > 0 ? 'down' : 'up'
 }
 
-const PLACE_SPOTS: Record<PlaceKind, readonly Tile[]> = {
-  RACK: PLACES.filter((p) => p.kind === 'RACK').map((p) => p.tile),
-  BOOKSHELF: PLACES.filter((p) => p.kind === 'BOOKSHELF').map((p) => p.tile)
+const placesOf = (kind: PlaceKind): readonly Place[] => PLACES.filter((p) => p.kind === kind)
+
+/** The spots of each place in PLACES order (LOUNGE: the order of LOUNGE_SPOTS). */
+const PLACE_SPOTS: Record<PlaceKind, readonly Place[]> = {
+  RACK: placesOf('RACK'),
+  BOOKSHELF: placesOf('BOOKSHELF'),
+  LOUNGE: placesOf('LOUNGE')
 }
 
 /**
@@ -312,10 +317,16 @@ const PLACE_SPOTS: Record<PlaceKind, readonly Tile[]> = {
  * that characters share them with a small offset (never exactly on top of each other).
  */
 export function placeSpot(place: PlaceKind, spot: number): { tile: Tile; x: number; y: number } {
-  const tiles = PLACE_SPOTS[place]
-  const tile = tiles[spot % tiles.length]
-  const [dx, dy] = POSITION_OFFSETS[Math.floor(spot / tiles.length) % POSITION_OFFSETS.length]
+  const spots = PLACE_SPOTS[place]
+  const { tile } = spots[spot % spots.length]
+  const [dx, dy] = POSITION_OFFSETS[Math.floor(spot / spots.length) % POSITION_OFFSETS.length]
   return { tile, x: tile.x * TILE + dx, y: tile.y * TILE + dy }
+}
+
+/** Direction a character faces at spot `spot` of `place` (its furniture; the sofa: the room). */
+export function placeFacing(place: PlaceKind, spot: number): Facing {
+  const spots = PLACE_SPOTS[place]
+  return spots[spot % spots.length].facing
 }
 
 /** The lowest spot at `place` no other character is headed to or standing at. */
@@ -446,7 +457,7 @@ function arrive(world: World, c: Character): void {
   }
   if (c.target.kind === 'place') {
     c.state = 'atPlace'
-    c.facing = 'up'
+    c.facing = placeFacing(c.target.place, c.target.spot)
   } else {
     c.state = 'seated'
     c.facing = c.home.pose === 'sitDown' || c.home.pose === 'standDown' ? 'down' : 'up'
@@ -491,7 +502,9 @@ function updateLook(world: World, c: Character): boolean {
     flip = c.facing === 'left'
     anim = c.raisedHand ? 'walkRaise' : 'walk'
   } else if (c.state === 'atPlace') {
-    pose = 'standUp'
+    // Facing the furniture: up at the rack / bookshelf, sideways at a lounge machine (US-002).
+    pose = walkPose(c.facing)
+    flip = c.facing === 'left'
     anim = placeAnim(c)
   } else {
     pose = c.home.pose

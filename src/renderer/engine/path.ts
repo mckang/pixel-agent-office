@@ -3,13 +3,16 @@
 // fewer turns (a tiny cost per turn) and avoid crossing other chairs (a cost for stepping onto a
 // chair tile that is not the destination), so walkers follow aisles instead of zig-zagging
 // through seats. Results are cached per (from, to).
-import { COLS, FURNITURE, ROWS, isWalkable, type Tile } from './layout'
+import { COLS, FURNITURE, ROWS, SEATING_KINDS, isWalkable, type Tile } from './layout'
 
 /** Cost of one step (integer costs keep the search exact). */
 const STEP_COST = 100
 /** Extra cost of changing direction: never longer paths, just fewer turns among equals. */
 const TURN_COST = 1
-/** Extra cost of walking over a chair tile that is not the destination (≈ a 3-tile detour). */
+/**
+ * Extra cost of walking over a chair (or sofa) tile that is not the destination (≈ a 3-tile
+ * detour).
+ */
 const CHAIR_COST = 300
 /** Neighbour order (fixed for determinism): up, down, left, right. */
 const DIRS: readonly (readonly [number, number])[] = [
@@ -21,7 +24,11 @@ const DIRS: readonly (readonly [number, number])[] = [
 const CACHE_LIMIT = 4096
 
 const CHAIRS: ReadonlySet<number> = new Set(
-  FURNITURE.filter((f) => f.kind === 'chair').map((f) => f.y * COLS + f.x)
+  FURNITURE.filter((f) => SEATING_KINDS.has(f.kind)).flatMap((f) => {
+    const tiles: number[] = []
+    for (let x = f.x; x < f.x + f.w; x++) tiles.push(f.y * COLS + x)
+    return tiles
+  })
 )
 
 const cache = new Map<string, readonly Tile[] | null>()

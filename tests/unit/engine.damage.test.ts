@@ -6,7 +6,17 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { AgentState, OfficeState, SessionState } from '../../src/shared/types'
 import { ALL_ANIMS, ALL_POSES, type Pose } from '../../src/renderer/engine/characters'
 import { MARKER_HEIGHT, MARKER_WIDTH, markerPosition } from '../../src/renderer/engine/cues'
-import { CLUSTERS, WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../../src/renderer/engine/layout'
+import {
+  CLUSTERS,
+  LOUNGE_SOFA,
+  LOUNGE_SPOTS,
+  TILE,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  type Rect
+} from '../../src/renderer/engine/layout'
+import { hexToRgb, loungeSpriteAt } from '../../src/renderer/engine/room'
+import { PALETTE, SOFA, SOFA_BACK, SOFA_BACK_ROW } from '../../src/renderer/engine/sprites'
 import {
   DAMAGE_PAD,
   MAX_DAMAGE_RATIO,
@@ -635,4 +645,117 @@ describe('partial redraw equals a full redraw (pixel equivalence)', () => {
     expect(draws).toBeGreaterThan(50)
     expect(pair.partialDraws()).toBeGreaterThan(draws / 3)
   })
+})
+
+// --- office-life US-002: lounge corner ---------------------------------------------------------
+
+describe('lounge corner (office-life US-002): sofa back prop and partial redraws', () => {
+  const sofaAt = loungeSpriteAt(LOUNGE_SOFA, SOFA)
+  const rgbAt = (ctx: FakeContext, x: number, y: number): number[] => {
+    const i = (y * WORLD_WIDTH + x) * 4
+    return Array.from(ctx.data.subarray(i, i + 3))
+  }
+
+  it('the sofa back is drawn over a character on the sofa; the rest of them stays visible', () => {
+    for (const pose of ['standUp', 'sitUp', 'standDown'] as const) {
+      for (const spot of LOUNGE_SPOTS.filter((s) => s.use === 'sofa')) {
+        const empty = setup()
+        empty.renderer.draw(empty.target, [])
+        const { renderer, ctx, target } = setup()
+        const x = spot.tile.x * TILE
+        const y = spot.tile.y * TILE
+        renderer.draw(target, [character('sofa', { pose, x, y, sortY: sortYFor(pose, y) })])
+        let covered = 0
+        for (let sy = 0; sy < SOFA_BACK.h; sy++) {
+          for (let sx = 0; sx < SOFA_BACK.w; sx++) {
+            const key = SOFA_BACK.rows[sy][sx]
+            if (key === '.') continue
+            expect(rgbAt(ctx, sofaAt.x + sx, sofaAt.y + sy), `${pose} ${sx},${sy}`).toEqual(
+              hexToRgb(PALETTE[key])
+            )
+            covered++
+          }
+        }
+        expect(covered).toBeGreaterThan(0)
+        // The character itself is drawn above the backrest.
+        let visible = 0
+        for (let py = y - 14; py < sofaAt.y + SOFA_BACK_ROW; py++) {
+          for (let px = x; px < x + TILE; px++) {
+            if (rgbAt(ctx, px, py).join() !== rgbAt(empty.ctx, px, py).join()) visible++
+          }
+        }
+        expect(visible, pose).toBeGreaterThan(20)
+      }
+    }
+  })
+
+  for (const scale of [1, 2]) {
+    it(`walkers through the lounge and sitters on the sofa: partial equals full (scale ${scale})`, () => {
+      const pair = twins(scale)
+      const sofa = LOUNGE_SPOTS.filter((s) => s.use === 'sofa')
+      const draws = 70
+      for (let i = 0; i < draws; i++) {
+        const chars: Character[] = []
+        // Along row 15 through the spots, the counter, the cooler and over the sofa.
+        const x15 = 15 * TILE + i * 3
+        chars.push(
+          character('row15', {
+            pose: 'standSide',
+            anim: 'walk',
+            frame: i % 4,
+            x: x15,
+            y: 15 * TILE,
+            sortY: sortYFor('standSide', 15 * TILE)
+          })
+        )
+        // Back along row 14, right above the lounge.
+        const x14 = 28 * TILE - i * 3
+        chars.push(
+          character('row14', {
+            pose: 'standSide',
+            flip: true,
+            anim: 'walk',
+            frame: (i + 1) % 4,
+            x: x14,
+            y: 14 * TILE,
+            sortY: sortYFor('standSide', 14 * TILE)
+          })
+        )
+        // Sitters: stand up and sit down on the sofa seats, quiet now and then.
+        for (const [n, spot] of sofa.entries()) {
+          const pose: Pose = (i + n * 5) % 20 < 10 ? 'sitUp' : 'standUp'
+          const y = spot.tile.y * TILE
+          if ((i + n * 7) % 30 > 25) continue // left the sofa for a moment
+          chars.push(
+            character(`sofa${n}`, {
+              pose,
+              anim: 'idle',
+              frame: i % 2,
+              x: spot.tile.x * TILE,
+              y,
+              sortY: sortYFor(pose, y),
+              attention: i % 17 < 3 ? 'quiet' : null
+            })
+          )
+        }
+        // Standing still at the coffee and cooler spots, facing their machine.
+        for (const spot of LOUNGE_SPOTS.filter((s) => s.use !== 'sofa')) {
+          const y = spot.tile.y * TILE
+          chars.push(
+            character(`${spot.use}${spot.tile.x}`, {
+              pose: 'standSide',
+              flip: spot.facing === 'left',
+              anim: 'idle',
+              frame: Math.floor(i / 4) % 2,
+              x: spot.tile.x * TILE,
+              y,
+              sortY: sortYFor('standSide', y)
+            })
+          )
+        }
+        pair.draw(chars, [], new Set(i % 9 < 4 ? ['sofa0'] : []))
+      }
+      expect(pair.partialDraws()).toBeGreaterThan(draws / 3)
+    })
+  }
 })
