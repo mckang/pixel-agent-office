@@ -6,6 +6,7 @@
 // switched on (a lit screen for south seats, a lit monitor back for north seats).
 import { CLUSTERS, TILE } from './layout'
 import { CHAIR_UP_BACK, PC_BACK, PC_BACK_ON, PC_FRONT_ON, type Sprite } from './sprites'
+import type { AmbientSettings } from './ambient'
 import type { Bubble } from './bubbles'
 import type { Label, OverlayView } from './render/overlay'
 import type { Character } from './sim'
@@ -155,4 +156,9 @@ export interface SceneSummary {
   view: OverlayView | undefined
   /** ms added to the clock the attention cues are computed with (E2E time offset; 0 normally). */
   clockOffsetMs: number
+  /**
+   * Effective ambient settings stored on the world (office-life US-007), plus whether the OS
+   * asks for reduced motion and whether the preferences have arrived yet.
+   */
+  ambient: AmbientSettings & { reducedMotion: boolean; prefsKnown: boolean }
 }

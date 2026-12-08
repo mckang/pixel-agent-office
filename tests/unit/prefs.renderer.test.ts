@@ -7,7 +7,10 @@ const prefs = (hideTargets: boolean): UiPrefs => ({
   alwaysOnTop: false,
   notifications: true,
   compact: false,
-  hideTargets
+  hideTargets,
+  ambientLife: true,
+  dayNight: true,
+  sound: false
 })
 
 describe('targetsHidden', () => {

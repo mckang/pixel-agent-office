@@ -20,6 +20,7 @@
 // glanceability US-001: the blocked characters of a session waiting for an approval carry a
 // pulsing marker, and its nameplate the wait age (`setSessionAttention`).
 import type { OfficeState } from '../../shared/types'
+import { DEFAULT_AMBIENT, sameAmbient, type AmbientSettings } from './ambient'
 import {
   CLUSTERS,
   DOOR_TILE,
@@ -193,6 +194,8 @@ export interface World {
    * `setSessionAttention`.
    */
   waits: ReadonlyMap<string, string>
+  /** Effective ambient settings (office-life US-007); set by `setAmbient`. */
+  ambient: AmbientSettings
 }
 
 /** Idle cycle: frame 0 for most of it, frame 1 (bob + blink) briefly. */
@@ -213,8 +216,20 @@ export function createWorld(): World {
     released: false,
     labelsVersion: 0,
     quiet: new Set(),
-    waits: new Map()
+    waits: new Map(),
+    ambient: { ...DEFAULT_AMBIENT }
   }
+}
+
+/**
+ * Stores the effective ambient settings (office-life US-007; from prefs + Reduce motion). True
+ * when they changed. Nothing reads them yet: routines, effects, lighting and sound (US-002..008)
+ * do.
+ */
+export function setAmbient(world: World, next: AmbientSettings): boolean {
+  if (sameAmbient(world.ambient, next)) return false
+  world.ambient = { life: next.life, dayNight: next.dayNight, sound: next.sound }
+  return true
 }
 
 export function characterKey(sessionId: string, agentId: string): string {

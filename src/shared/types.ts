@@ -98,10 +98,27 @@ export interface PixelOfficeApi {
   readonly sceneProbe?: true
 }
 
-/** Boolean UI preferences the renderer may read and set (ADR-004 §4). */
-export const UI_PREF_KEYS = ['notifications', 'alwaysOnTop', 'compact', 'hideTargets'] as const
+/**
+ * Boolean UI preferences the renderer may read and set (ADR-004 §4). office-life US-007 (ADR-005
+ * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off).
+ */
+export const UI_PREF_KEYS = [
+  'notifications',
+  'alwaysOnTop',
+  'compact',
+  'hideTargets',
+  'ambientLife',
+  'dayNight',
+  'sound'
+] as const
 export type UiPrefKey = (typeof UI_PREF_KEYS)[number]
 export type UiPrefs = Record<UiPrefKey, boolean>
+
+/**
+ * Whether the Sound toggle is offered in the tray / app menu (office-life US-007). Hidden until
+ * the sound feature ships (US-008 flips this); the `sound` preference itself exists either way.
+ */
+export const SOUND_TOGGLE_VISIBLE = false
 
 /** `ui:select` push payload: main asks the renderer to select a session's lead character. */
 export interface SelectSessionRequest {

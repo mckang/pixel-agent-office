@@ -6,6 +6,7 @@ import type { OfficeState, SessionState, UiPrefs } from '../../src/shared/types'
 import {
   createTrayController,
   MAX_TRAY_WAITING,
+  officeToggles,
   TRAY_LABELS,
   trayModel,
   waitingLabel,
@@ -21,7 +22,10 @@ const PREFS: UiPrefs = {
   notifications: true,
   alwaysOnTop: false,
   compact: false,
-  hideTargets: false
+  hideTargets: false,
+  ambientLife: true,
+  dayNight: true,
+  sound: false
 }
 
 function session(id: string, extra: Partial<SessionState> = {}): SessionState {
@@ -79,6 +83,10 @@ describe('trayModel', () => {
       TRAY_LABELS.compact,
       TRAY_LABELS.hideTargets,
       '---',
+      TRAY_LABELS.office,
+      TRAY_LABELS.ambientLife,
+      TRAY_LABELS.dayNight,
+      '---',
       TRAY_LABELS.quit
     ])
     expect(TRAY_LABELS).toMatchObject({
@@ -123,7 +131,10 @@ describe('trayModel', () => {
       notifications: false,
       alwaysOnTop: true,
       compact: true,
-      hideTargets: true
+      hideTargets: true,
+      ambientLife: true,
+      dayNight: true,
+      sound: false
     })
     const items = model.items.filter(
       (i): i is Extract<TrayItem, { type: 'item' }> => i.type === 'item'
@@ -251,6 +262,102 @@ describe('maintenance US-004: Notifications blocked by macOS', () => {
     expect(labels(blocked).filter((l) => l !== TRAY_LABELS.notificationsBlocked)).toEqual(
       labels(plain)
     )
+  })
+})
+
+describe('office-life US-007: Office section (Ambient life, Day/night, Sound)', () => {
+  const state = stateOf(session('a'))
+  const office = (model: TrayModel): Extract<TrayItem, { type: 'item' }>[] => {
+    const at = labels(model).indexOf(TRAY_LABELS.office)
+    const end = labels(model).indexOf('---', at)
+    return model.items.slice(at + 1, end) as Extract<TrayItem, { type: 'item' }>[]
+  }
+
+  it('a disabled "Office" header then checkboxes with defaults on / on; Sound hidden', () => {
+    const model = modelOf(state)
+    const at = labels(model).indexOf(TRAY_LABELS.office)
+    expect(model.items[at]).toEqual({ type: 'item', label: 'Office', enabled: false })
+    expect(office(model)).toEqual([
+      {
+        type: 'item',
+        label: 'Ambient life',
+        enabled: true,
+        checked: true,
+        action: { type: 'toggle', key: 'ambientLife' }
+      },
+      {
+        type: 'item',
+        label: 'Day/night',
+        enabled: true,
+        checked: true,
+        action: { type: 'toggle', key: 'dayNight' }
+      }
+    ])
+    expect(labels(model)).not.toContain(TRAY_LABELS.sound)
+    // The Office section sits between the window toggles and Quit.
+    expect(labels(model).slice(-7)).toEqual([
+      TRAY_LABELS.hideTargets,
+      '---',
+      'Office',
+      'Ambient life',
+      'Day/night',
+      '---',
+      TRAY_LABELS.quit
+    ])
+  })
+
+  it('checkmarks follow the prefs', () => {
+    const model = modelOf(state, { ...PREFS, ambientLife: false, dayNight: false })
+    expect(office(model).map((i) => i.checked)).toEqual([false, false])
+  })
+
+  it('Reduce motion: Ambient life says it is paused, still toggles the pref; others unchanged', () => {
+    const attention = attentionOf(state, NOW)
+    const plain = trayModel(attention, PREFS, state.sessions)
+    const reduced = trayModel(attention, PREFS, state.sessions, () => false, false, true)
+    expect(office(reduced)[0]).toMatchObject({
+      label: 'Ambient life (paused: Reduce motion)',
+      enabled: true,
+      checked: true,
+      action: { type: 'toggle', key: 'ambientLife' }
+    })
+    const rest = (m: TrayModel): string[] =>
+      labels(m).filter((l) => !l.startsWith(TRAY_LABELS.ambientLife))
+    expect(rest(reduced)).toEqual(rest(plain))
+  })
+
+  it('officeToggles: Sound only when the flag allows it (US-008)', () => {
+    expect(officeToggles(false).map(([key]) => key)).toEqual(['ambientLife', 'dayNight'])
+    expect(officeToggles(false, true)).toEqual([
+      ['ambientLife', 'Ambient life'],
+      ['dayNight', 'Day/night'],
+      ['sound', 'Sound']
+    ])
+    expect(officeToggles(true, true)[0]).toEqual([
+      'ambientLife',
+      'Ambient life (paused: Reduce motion)'
+    ])
+  })
+
+  it('the controller reads Reduce motion on every evaluation', () => {
+    const clock = fakeClock()
+    let reduced = false
+    const rendered: TrayModel[] = []
+    const controller = createTrayController({
+      view: { render: (model) => rendered.push(model) },
+      getState: () => state,
+      getPrefs: () => PREFS,
+      reducedMotion: () => reduced,
+      now: clock.now,
+      timers: clock
+    })
+    controller.update()
+    expect(labels(rendered.at(-1)!)).toContain(TRAY_LABELS.ambientLife)
+    reduced = true
+    clock.advance(600)
+    controller.update()
+    expect(labels(rendered.at(-1)!)).toContain(TRAY_LABELS.ambientLifeReducedMotion)
+    controller.stop()
   })
 })
 

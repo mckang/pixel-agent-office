@@ -230,7 +230,10 @@ test('AC1: a corrupt preferences.json starts with Hide targets on (first paint, 
     notifications: true,
     alwaysOnTop: false,
     compact: false,
-    hideTargets: false
+    hideTargets: false,
+    ambientLife: true,
+    dayNight: true,
+    sound: false
   })
   expect(statSync(join(userDataDir, 'preferences.json')).mode & 0o777).toBe(0o600)
   expect(errors).toEqual([])

@@ -177,7 +177,17 @@ test('QA: bounds written only after a settled move and on quit, file 0600, never
     off()
     return { keys: Object.keys(got).sort(), tries, pushed }
   }, API_NAME)
-  expect(ipc.keys).toEqual(['alwaysOnTop', 'compact', 'hideTargets', 'notifications'])
+  // office-life US-007 added ambientLife / dayNight / sound.
+  const BOOLEAN_KEYS = [
+    'alwaysOnTop',
+    'ambientLife',
+    'compact',
+    'dayNight',
+    'hideTargets',
+    'notifications',
+    'sound'
+  ]
+  expect(ipc.keys).toEqual(BOOLEAN_KEYS)
   expect(ipc.tries).toEqual([
     'bounds: refused',
     'normalBounds: refused',
@@ -185,12 +195,7 @@ test('QA: bounds written only after a settled move and on quit, file 0600, never
     '__proto__: refused'
   ])
   for (const p of ipc.pushed) {
-    expect(Object.keys(p as object).sort()).toEqual([
-      'alwaysOnTop',
-      'compact',
-      'hideTargets',
-      'notifications'
-    ])
+    expect(Object.keys(p as object).sort()).toEqual(BOOLEAN_KEYS)
   }
   expect(prefsFile(dir)?.['bounds']).toBeUndefined()
 

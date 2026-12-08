@@ -247,7 +247,16 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
         (window as unknown as { pixelOffice: PixelOfficeApi }).pixelOffice.getPrefs()
       )
       // maintenance US-004 (GL-SRE-4): a refused file fails closed — Hide targets on for the run.
-    ).toEqual({ notifications: true, alwaysOnTop: false, compact: false, hideTargets: true })
+    ).toEqual({
+      notifications: true,
+      alwaysOnTop: false,
+      compact: false,
+      hideTargets: true,
+      // office-life US-007: no fail-closed rule for these; their defaults.
+      ambientLife: true,
+      dayNight: true,
+      sound: false
+    })
     const log = join(dir, 'logs', 'main.log')
     await expect.poll(() => readFileSync(log, 'utf8')).toContain(warning)
     expect(readFileSync(log, 'utf8')).not.toContain('x'.repeat(50))
@@ -267,7 +276,10 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
         notifications: true,
         alwaysOnTop: false,
         compact: false,
-        hideTargets: false
+        hideTargets: false,
+        ambientLife: true,
+        dayNight: true,
+        sound: false
       })
     }
     if (dir === viaLink) {

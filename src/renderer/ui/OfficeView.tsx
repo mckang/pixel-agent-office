@@ -26,6 +26,7 @@ import {
   characterKey,
   createWorld,
   reconcile,
+  setAmbient,
   setSessionAttention,
   step,
   timeUntilChange,
@@ -35,6 +36,7 @@ import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitTest } from '../engine/hit'
 import { attentionClock } from './clock'
+import { createAmbientSource } from './ambientSource'
 import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
 import { stateFeed } from './sharedStateFeed'
@@ -68,6 +70,9 @@ import { outlinedKeys, selection } from './selection'
  * the detail panel.
  * glanceability US-008: bubbles avoid the heads (and `!` markers) of characters standing still
  * when they can; `hideTargets` (preference) shows the tool name only in bubbles.
+ * office-life US-007: the ambient settings (preferences + `prefers-reduced-motion`, both live)
+ * are stored on the world with `setAmbient`; no visible effect until the ambient features read
+ * them.
  */
 export function OfficeView({
   obstacleRef,
@@ -282,6 +287,15 @@ export function OfficeView({
       loop.markDirty()
     }
 
+    // Ambient settings (office-life US-007): stored on the world for the ambient features.
+    const ambient = createAmbientSource(
+      { api: window.pixelOffice, matchMedia: (query) => window.matchMedia(query) },
+      (state) => {
+        setAmbient(scene, state.settings)
+      }
+    )
+    setAmbient(scene, ambient.current().settings)
+
     const unsubscribeSelection = selection.subscribe(() => {
       syncPanelSide()
       const next = outlinedKeys(selection.get())
@@ -337,7 +351,12 @@ export function OfficeView({
           bubbles: bubbles.map(withoutText),
           overflow: scene.overflow,
           view: view && { ...view },
-          clockOffsetMs: attentionClock.offset()
+          clockOffsetMs: attentionClock.offset(),
+          ambient: {
+            ...scene.ambient,
+            reducedMotion: ambient.current().reducedMotion,
+            prefsKnown: ambient.current().prefsKnown
+          }
         })
       })
       // Shifts the clock the attention cues use (quiet after 15 min) without waiting for it.
@@ -422,6 +441,7 @@ export function OfficeView({
       refreshBubblesRef.current = undefined
       window.pixelOffice.perf?.attach(undefined)
       unsubscribeState()
+      ambient.dispose()
       unsubscribeSelection()
       container.removeEventListener('click', onClick)
       loop.stop()
