@@ -475,6 +475,12 @@ test('AC3: rapid tool churn retargets smoothly — no teleport except the snap t
   }
   // Settles: everyone back in their seat (the snap cooldown may keep them at the desk).
   await waitSettled(window, 30_000)
+  // QA office-life integration: `waitSettled` also accepts `atPlace`, so it can return during the
+  // 1.5 s linger at the shelf after the last WebSearch ends (failed once under load: churn/main
+  // atPlace at bookshelf spot 0). Wait for the walk back as well.
+  await expect
+    .poll(async () => (await scene(window)).characters.map((c) => c.state), { timeout: 30_000 })
+    .toEqual(['seated', 'seated'])
   const samples = await stopSampling(window)
   const summary = await scene(window)
   for (const c of summary.characters) {
