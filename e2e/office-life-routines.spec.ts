@@ -11,7 +11,8 @@
 // - AC3: approval pending never leaves; an approval during a break → back to the seat at once,
 //   hand raised there.
 // - AC4: a quiet session stays seated (a quiet turn during a break walks back).
-// - AC5: 8 resting agents: never two still on one tile; lounge spots never shared.
+// - AC5: 8 resting agents: never two still on one tile; lounge spots never shared (chats, US-004,
+//   stand on wander tiles).
 // - AC6: Ambient life off (preference) and Reduce motion keep everyone seated; turning life off
 //   mid-break walks back.
 // - AC7: SessionEnd during a break → leaves through the door.
@@ -227,6 +228,15 @@ async function waitWalkingOut(window: Page, key: string, timeout = 15_000): Prom
       },
       { timeout, intervals: [50], message: `${key} never set out on a break` }
     )
+    .toBe(true)
+  // The in-page sampler (every 20 ms) may not have logged the walk out yet: wait until it has,
+  // so a test's "after t0" samples never include it (the old AC7 flake: `walkingToPlace` before
+  // `leaving`, logged after the SessionEnd was sent).
+  await expect
+    .poll(async () => {
+      const last = (await readTrace(window)).log[key]?.at(-1)
+      return last !== undefined && last.routine !== 'none' && last.state === 'walkingToPlace'
+    })
     .toBe(true)
   await setSpeed(window, 1)
   return found!
@@ -478,7 +488,9 @@ test('AC5: 8 resting agents — no two ever still on one spot, lounge spots neve
   )
   expect(new Set(stops.map((s) => s.routine)).size).toBeGreaterThanOrEqual(3)
   for (const stop of stops) {
-    expect(BREAK_SPOTS.get(`${stop.x},${stop.y}`), JSON.stringify(stop)).toBe(stop.routine)
+    // A chat (US-004) stands on wander tiles too.
+    const kind = stop.routine === 'chat' ? 'wander' : stop.routine
+    expect(BREAK_SPOTS.get(`${stop.x},${stop.y}`), JSON.stringify(stop)).toBe(kind)
   }
   expect(Object.keys(trace.log)).toHaveLength(8)
   expect(errors).toEqual([])

@@ -214,6 +214,8 @@ describe('routines: choice and state machine', () => {
     for (let i = 0; i < 400; i++) {
       const goal = chooseGoal(r, all)!
       kinds.add(goal.kind)
+      // No chat partners offered here: a chat roll falls back to wandering.
+      if (goal.kind === 'chat') throw new Error('chat without partners')
       if (goal.kind !== 'wander') expect(LOUNGE_SPOTS[goal.spot].use).toBe(goal.kind)
       else expect(WANDER_TILES).toContainEqual(goal.tile)
     }
@@ -627,12 +629,13 @@ describe('AC5: more resting characters than lounge spots never share a spot', ()
       let lounge = 0
       for (const c of world.characters.values()) {
         const goal = c.routine.goal
-        if (onBreak(c) && goal && goal.kind !== 'wander') {
+        if (onBreak(c) && goal && goal.kind !== 'wander' && goal.kind !== 'chat') {
           expect(held.get(goal.spot), `${c.key} and another hold ${goal.spot}`).toBeUndefined()
           held.set(goal.spot, c.key)
           lounge++
         }
-        if (onBreak(c) && goal?.kind === 'wander') {
+        // Wander and chat tiles (US-004) are reserved alike.
+        if (onBreak(c) && (goal?.kind === 'wander' || goal?.kind === 'chat')) {
           const k = `${goal.tile.x},${goal.tile.y}`
           expect(tiles.get(k), `${c.key} shares wander tile ${k}`).toBeUndefined()
           tiles.set(k, c.key)
@@ -716,7 +719,7 @@ describe('AC7: SessionEnd during a break leaves through the door', () => {
     b.routine.due = world.time
     run(world, 5, () => {
       const g = b.routine.goal
-      if (g && g.kind !== 'wander') expect(g.spot).not.toBe(2)
+      if (g && g.kind !== 'wander' && g.kind !== 'chat') expect(g.spot).not.toBe(2)
     })
     reconcile(world, office(session('b', [agent('main')])))
     runUntil(world, () => !world.characters.has('a/main'), 30)
@@ -728,7 +731,7 @@ describe('AC7: SessionEnd during a break leaves through the door', () => {
     for (let i = 0; i < 40; i++) {
       runUntil(world, () => b.routine.phase === 'walkingOut', 60)
       const g = b.routine.goal!
-      if (g.kind !== 'wander') seen.add(g.spot)
+      if (g.kind !== 'wander' && g.kind !== 'chat') seen.add(g.spot)
       if (seen.has(2)) break
       reconcile(world, office(session('b', [agent('main')], { status: 'working' })))
       step(world, STEP_S)

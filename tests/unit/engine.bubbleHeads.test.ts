@@ -177,7 +177,14 @@ describe('headObstacles', () => {
   it('a raised hand widens it to column 15 and up to row 0', () => {
     const [h] = headObstacles([{ ...base, raisedHand: true }])
     const o = POSE_OFFSET.standDown
-    expect(h).toEqual({ key: 'k', x: 100 + o.x + 3, y: 60 + o.y, w: CHARACTER_WIDTH - 3, h: 13 })
+    expect(h).toEqual({
+      key: 'k',
+      x: 100 + o.x + 3,
+      y: 60 + o.y,
+      w: CHARACTER_WIDTH - 3,
+      h: 13,
+      cue: true
+    })
   })
 
   it('a waiting character includes its `!` marker in both pulse frames (US-001 QA F2)', () => {

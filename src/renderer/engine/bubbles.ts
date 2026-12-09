@@ -9,6 +9,10 @@
 // glanceability US-008: other characters' heads (and a waiting character's `!` marker) are soft
 // obstacles — a spot covering one is used only when no clear spot exists; `hideTargets` shows
 // the tool name only.
+// office-life US-004: two characters chatting on a break take turns showing a wordless `chat`
+// bubble with a fixed symbol (CHAT_SYMBOLS only, never session data). Chat bubbles are placed
+// after every real bubble and are skipped when they would overlap one, a nameplate or an
+// approval cue (a waiting character's marker / raised hand): real bubbles always win.
 import type { AgentState, SessionState } from '../../shared/types'
 import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
@@ -16,8 +20,14 @@ import { MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
 import { sanitizeLabel, truncateToWidth } from './text'
 
-/** `tool`: what the agent runs now. `approval`: it waits for the user to approve a tool. */
-export type BubbleKind = 'tool' | 'approval'
+/**
+ * `tool`: what the agent runs now. `approval`: it waits for the user to approve a tool. `chat`:
+ * a wordless chat symbol (US-004).
+ */
+export type BubbleKind = 'tool' | 'approval' | 'chat'
+
+/** The only texts a chat bubble ever shows (US-004 AC3: no generated text, no session data). */
+export const CHAT_SYMBOLS: readonly string[] = ['…', '☕', '♪']
 
 export interface BubbleContent {
   kind: BubbleKind
@@ -160,18 +170,25 @@ export function bubbleRequests(
     bubble?: BubbleContent
     /** `waiting`: the character shows the approval marker (bubble goes above it). */
     attention?: string | null
+    /** Chat symbol shown while chatting (US-004); a real bubble of the character wins. */
+    chat?: string
   }>,
   options: BubbleOptions = {}
 ): BubbleRequest[] {
   const hideTargets = options.hideTargets === true
   const out: BubbleRequest[] = []
   for (const c of characters) {
-    if (!c.bubble) continue
-    const text = shownBubbleText(c.bubble, hideTargets)
+    const content: BubbleContent | undefined =
+      c.bubble ??
+      (c.chat !== undefined && CHAT_SYMBOLS.includes(c.chat)
+        ? { kind: 'chat', text: c.chat }
+        : undefined)
+    if (!content) continue
+    const text = shownBubbleText(content, hideTargets)
     if (!text) continue
     out.push({
       key: c.key,
-      kind: c.bubble.kind,
+      kind: content.kind,
       text,
       x: c.x,
       y: c.y,
@@ -197,7 +214,7 @@ export function bubbleSignature(
     )
     .join('\u0001')
   if (heads.length === 0) return bubbles
-  return `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}`).join('\u0001')}`
+  return `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}${h.cue ? '!' : ''}`).join('\u0001')}`
 }
 
 export interface Box {
@@ -215,6 +232,11 @@ export interface Box {
 export interface HeadObstacle extends Box {
   /** Character key: a bubble never avoids its own head. */
   key: string
+  /**
+   * An approval cue (the `!` marker of a waiting character, or a raised hand): a chat bubble
+   * never covers it (US-004 AC3).
+   */
+  cue?: true
 }
 
 /**
@@ -257,7 +279,8 @@ export function headObstacles(
       x: c.x + offset.x + HEAD_LEFT_COL,
       y: c.y + offset.y + top,
       w: right - HEAD_LEFT_COL,
-      h: HEAD_END_ROW - top
+      h: HEAD_END_ROW - top,
+      ...((c.attention === 'waiting' || c.raisedHand) && { cue: true as const })
     })
   }
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
@@ -350,6 +373,8 @@ const clamp = (value: number, min: number, max: number): number =>
  * `heads` (world px, US-008) are soft: among the free spots, one covering no other character's
  * head is taken whenever there is one (the previous spot first); otherwise the free spot
  * covering the least head area. They never cause a bubble to be dropped.
+ * Chat bubbles (US-004) are placed after all tool and approval bubbles; for them the approval
+ * cues among `heads` are hard obstacles, so a chat bubble is dropped rather than cover one.
  */
 export function layoutBubbles(
   requests: readonly BubbleRequest[],
@@ -372,13 +397,16 @@ export function layoutBubbles(
     Math.max(maxText, measure(`${APPROVAL_PREFIX} ${'M'.repeat(APPROVAL_TOOL_CHARS)}`))
   )
 
+  // Chat bubbles (US-004) always after every real one: real bubbles win placement.
   const rank = (r: BubbleRequest): number =>
-    (r.kind === 'approval' ? 0 : 4) + (previous.has(r.key) ? 0 : 2) + (r.isMain ? 0 : 1)
+    (r.kind === 'approval' ? 0 : r.kind === 'tool' ? 4 : 8) +
+    (previous.has(r.key) ? 0 : 2) +
+    (r.isMain ? 0 : 1)
   const order = [...new Map(requests.map((r) => [r.key, r])).values()].sort(
     (a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
   )
 
-  const softBoxes = heads.map((head) => {
+  const softBoxes: HeadObstacle[] = heads.map((head) => {
     const x = Math.round(originX + head.x * view.scale)
     const y = Math.round(originY + head.y * view.scale)
     return {
@@ -386,9 +414,12 @@ export function layoutBubbles(
       x,
       y,
       w: Math.round(originX + (head.x + head.w) * view.scale) - x,
-      h: Math.round(originY + (head.y + head.h) * view.scale) - y
+      h: Math.round(originY + (head.y + head.h) * view.scale) - y,
+      ...(head.cue && { cue: true as const })
     }
   })
+  // Approval cues are hard obstacles for chat bubbles (US-004 AC3).
+  const cueBoxes = softBoxes.filter((head) => head.cue === true)
 
   const placed: Bubble[] = []
   for (const request of order) {
@@ -416,7 +447,8 @@ export function layoutBubbles(
         })
       }
     }
-    const blockers = [...obstacles, ...placed]
+    const blockers =
+      request.kind === 'chat' ? [...obstacles, ...placed, ...cueBoxes] : [...obstacles, ...placed]
     const others = softBoxes.filter((head) => head.key !== request.key)
     const free = (box: Box): boolean => blockers.every((b) => !overlaps(box, b, gap))
     const headCover = (box: Box): number =>
@@ -437,6 +469,7 @@ export function layoutBubbles(
       }
     }
     if (slot < 0) {
+      // Tool and chat bubbles with no free spot are dropped; approvals always show.
       if (request.kind !== 'approval') continue
       let bestHard = Infinity
       candidates.forEach((box, i) => {
@@ -466,10 +499,9 @@ export function layoutBubbles(
       slot
     })
   }
-  // Draw order: approval bubbles last (on top if one had to overlap), else by key.
+  // Draw order: chat first, approval bubbles last (on top if one had to overlap), else by key.
+  const layer = (kind: BubbleKind): number => (kind === 'approval' ? 2 : kind === 'tool' ? 1 : 0)
   return placed.sort(
-    (a, b) =>
-      (a.kind === 'approval' ? 1 : 0) - (b.kind === 'approval' ? 1 : 0) ||
-      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+    (a, b) => layer(a.kind) - layer(b.kind) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
   )
 }

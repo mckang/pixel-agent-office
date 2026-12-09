@@ -266,7 +266,9 @@ export function drawOverlay(
 
 const BUBBLE_COLOURS = {
   tool: { box: '#f4f1ea', text: '#1c1826', edge: '#3a3450' },
-  approval: { box: '#fbd34d', text: '#2a1a00', edge: '#a85a00' }
+  approval: { box: '#fbd34d', text: '#2a1a00', edge: '#a85a00' },
+  // Chat symbols (office-life US-004): a softer, smaller-looking bubble than real ones.
+  chat: { box: '#e4eef8', text: '#3a3450', edge: '#7c8aa8' }
 } as const
 
 /**

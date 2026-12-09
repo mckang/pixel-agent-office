@@ -23,6 +23,9 @@
 // spot or an aisle tile, the sim walks there and back with the same targets / A* as everything
 // else. Any change that ends the rest (a tool, a prompt, an approval, quiet / stale, ambient life
 // off) cancels the break and the normal target applies at once.
+// office-life US-004: a break may be a chat between two resting characters (routines.ts): the
+// one choosing it pulls in a partner, both walk to adjacent tiles, face each other and take
+// turns showing a wordless bubble (`Character.chat`). Either one stopping ends it for both.
 // office-life US-006: a character typing at its desk emits small sparks (particles.ts); they
 // stop with the typing, and ambient life off, leaving the seat or a quiet session clear them.
 import type { OfficeState, SessionState } from '../../shared/types'
@@ -56,16 +59,23 @@ import {
 import { nameplateText } from './text'
 import { markerFrame, timeToNextPulse } from './cues'
 import {
+  CHAT_JOIN_S,
+  CHAT_SPOTS,
   WANDER_TILES,
   cancelRoutine,
+  chatLine,
   createRoutine,
   heldSpot,
   heldTile,
   isResting,
+  joinChat,
+  nextChatTurn,
   routineGoal,
   spotsOf,
   updateRoutine,
   type Availability,
+  type ChatGoal,
+  type ChatPartner,
   type Routine,
   type RoutineGoal
 } from './routines'
@@ -191,6 +201,11 @@ export interface Character {
   session: Pick<SessionState, 'status' | 'waiting'> | undefined
   /** Idle routine (office-life US-003). */
   routine: Routine
+  /**
+   * Chat symbol shown now (office-life US-004): set only while chatting and it is this
+   * character's turn; one of CHAT_SYMBOLS, never session data.
+   */
+  chat: string | undefined
   /** Typing sparks (office-life US-006). */
   particles: Emitter
 }
@@ -434,7 +449,7 @@ function isRoutineTarget(t: Target): boolean {
 }
 
 function goalTarget(goal: RoutineGoal): Target {
-  return goal.kind === 'wander'
+  return goal.kind === 'wander' || goal.kind === 'chat'
     ? { kind: 'tile', tile: goal.tile }
     : { kind: 'place', place: 'LOUNGE', spot: goal.spot }
 }
@@ -475,7 +490,24 @@ function desiredTarget(world: World, c: Character): Target {
   return HOME
 }
 
-/** Lounge spots and aisle tiles nobody else holds or is headed to (US-003 reservation). */
+/** Resting = may take or continue a break (design §6 eligibility, routines.isResting). */
+function restingOf(world: World, c: Character): boolean {
+  return isResting({
+    present: c.present,
+    session: c.session,
+    noTool: c.action === 'idle',
+    raisedHand: c.raisedHand,
+    quiet: world.quiet.has(c.sessionId),
+    life: world.ambient.life
+  })
+}
+
+/**
+ * Lounge spots and aisle tiles nobody else holds or is headed to (US-003 reservation), chat
+ * spots with both tiles free, and the characters a chat could pair with (US-004): resting,
+ * seated at their own seat, not on a break, their next break due within CHAT_JOIN_S (about to
+ * choose too).
+ */
 function availability(world: World, self: Character): Availability {
   const spots = new Set<number>()
   const tiles = new Set<string>()
@@ -487,10 +519,61 @@ function availability(world: World, self: Character): Availability {
     const tile = heldTile(c.routine) ?? (c.target.kind === 'tile' ? c.target.tile : undefined)
     if (tile) tiles.add(`${tile.x},${tile.y}`)
   }
+  const free = (t: Tile): boolean => !tiles.has(`${t.x},${t.y}`)
   return {
     freeSpots: (use) => spotsOf(use).filter((i) => !spots.has(i)),
-    freeTiles: () => WANDER_TILES.filter((t) => !tiles.has(`${t.x},${t.y}`))
+    freeTiles: () => WANDER_TILES.filter(free),
+    chatSpots: () => CHAT_SPOTS.filter(([a, b]) => free(a) && free(b)),
+    partners: () => {
+      const out: ChatPartner[] = []
+      for (const c of world.characters.values()) {
+        if (c === self || c.state !== 'seated' || c.target.kind !== 'home') continue
+        const r = c.routine
+        if (r.phase !== 'seated' || r.due === undefined) continue
+        if (r.due - world.routineTime > CHAT_JOIN_S || !restingOf(world, c)) continue
+        const left = self.home.x < c.home.x || (self.home.x === c.home.x && self.key < c.key)
+        out.push({ key: c.key, left })
+      }
+      return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    }
   }
+}
+
+/** A chat goal's partner (US-004) still in this very chat: at its tile, on its way, or gone. */
+function partnerOf(world: World, c: Character, goal: ChatGoal): 'here' | 'coming' | 'gone' {
+  const p = world.characters.get(goal.partner)
+  const theirs = p?.routine.goal
+  if (!p || theirs?.kind !== 'chat' || theirs.partner !== c.key) return 'gone'
+  if (p.routine.phase === 'lingering') return 'here'
+  return p.routine.phase === 'walkingOut' ? 'coming' : 'gone'
+}
+
+/**
+ * The symbol `c` shows now (US-004): while both chatters are at their tiles and talking, on
+ * its turn; otherwise none.
+ */
+function chatOf(world: World, c: Character): string | undefined {
+  const goal = c.routine.goal
+  if (c.routine.phase !== 'lingering' || goal?.kind !== 'chat' || c.state !== 'atPlace') {
+    return undefined
+  }
+  if (partnerOf(world, c, goal) !== 'here') return undefined
+  const theirs = world.characters.get(goal.partner)?.routine.goal as ChatGoal
+  const line = chatLine(goal.lead ? goal : theirs, world.routineTime)
+  return line && line.lead === goal.lead ? line.symbol : undefined
+}
+
+/** Re-derives every character's chat symbol; true when any changed. */
+function updateChats(world: World): boolean {
+  let changed = false
+  for (const c of world.characters.values()) {
+    const chat = chatOf(world, c)
+    if (chat !== c.chat) {
+      c.chat = chat
+      changed = true
+    }
+  }
+  return changed
 }
 
 /**
@@ -504,23 +587,28 @@ function updateRoutineOf(world: World, c: Character): void {
     return
   }
   try {
-    const resting = isResting({
-      present: c.present,
-      session: c.session,
-      noTool: c.action === 'idle',
-      raisedHand: c.raisedHand,
-      quiet: world.quiet.has(c.sessionId),
-      life: world.ambient.life
-    })
+    const resting = restingOf(world, c)
     const goal = routineGoal(c.routine)
     const arrived =
       c.state === 'atPlace' && goal !== undefined && sameTarget(c.target, goalTarget(goal))
+    const before = c.routine.phase
     updateRoutine(
       c.routine,
       world.routineTime,
-      { resting, seated: c.state === 'seated' && c.target.kind === 'home', arrived },
+      {
+        resting,
+        seated: c.state === 'seated' && c.target.kind === 'home',
+        arrived,
+        ...(goal?.kind === 'chat' && { partner: partnerOf(world, c, goal) })
+      },
       availability(world, c)
     )
+    const chat = c.routine.goal
+    if (before === 'seated' && c.routine.phase === 'walkingOut' && chat?.kind === 'chat') {
+      // US-004: the chosen partner gets up too (it was resting and about to choose).
+      const partner = world.characters.get(chat.partner)
+      if (partner) joinChat(partner.routine, c.key, chat)
+    }
   } catch (error) {
     world.routinesOff = true
     world.routineError ??= error
@@ -622,8 +710,11 @@ function arrive(world: World, c: Character): void {
     c.state = 'atPlace'
     c.facing = placeFacing(c.target.place, c.target.spot)
   } else if (c.target.kind === 'tile') {
-    // A wandering break: stands where it stopped, facing the way it walked.
+    // A wandering break: stands where it stopped, facing the way it walked; a chatter faces
+    // its partner (US-004).
     c.state = 'atPlace'
+    const goal = c.routine.goal
+    if (goal?.kind === 'chat' && sameTarget(c.target, goalTarget(goal))) c.facing = goal.facing
   } else {
     c.state = 'seated'
     c.facing = c.home.pose === 'sitDown' || c.home.pose === 'standDown' ? 'down' : 'up'
@@ -756,6 +847,7 @@ function spawn(
     marker: -1,
     session: undefined,
     routine: createRoutine(key),
+    chat: undefined,
     particles: createEmitter(key)
   }
   world.characters.set(key, c)
@@ -851,6 +943,8 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
     retarget(world, c, DOOR)
     if (world.characters.has(c.key)) updateLook(world, c)
   }
+  // US-004: a chat ended by this snapshot (either partner) loses its bubble at once.
+  updateChats(world)
 
   world.nameplates = world.seating.clusters.flatMap((sessionId, cluster) => {
     if (sessionId === undefined) return []
@@ -950,6 +1044,7 @@ export function step(world: World, dt: number): boolean {
     if (updateLook(world, c)) changed = true
     if (updateParticlesOf(world, c)) changed = true
   }
+  if (updateChats(world)) changed = true
   if (world.released) {
     // A seat or cluster held by a character walking out is free: seat whoever waits for it.
     world.released = false
@@ -1046,6 +1141,14 @@ export function timeUntilChange(world: World): number {
     const due = c.routine.due
     if (due !== undefined && due > world.routineTime) {
       next = Math.min(next, (due - world.routineTime) / world.routineSpeed)
+    }
+    // Chat turns (US-004): the lead's clock decides whose turn it is.
+    const goal = c.routine.goal
+    if (c.routine.phase === 'lingering' && goal?.kind === 'chat' && goal.lead) {
+      const turn = nextChatTurn(goal, world.routineTime)
+      if (turn > world.routineTime && Number.isFinite(turn)) {
+        next = Math.min(next, (turn - world.routineTime) / world.routineSpeed)
+      }
     }
     // Typing sparks: next spawn, rise or end (US-006); nothing once the last one is gone.
     next = Math.min(next, emitterWait(c.particles, world.time))

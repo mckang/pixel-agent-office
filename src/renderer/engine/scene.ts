@@ -160,14 +160,14 @@ export interface SceneSummary {
     attention: string | null
     /**
      * Idle routine (office-life US-003): `none` (no break), or the break's kind while walking
-     * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`).
+     * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`, `chat` (US-004)).
      */
     routine: string
   }[]
   labels: Label[]
   /**
-   * Speech bubbles drawn (US-005): box, tail and kind (`tool` / `approval`) per character key.
-   * Never the text — tool names and targets stay out of the summary.
+   * Speech bubbles drawn (US-005): box, tail and kind (`tool` / `approval` / `chat` (office-life
+   * US-004)) per character key. Never the text — tool names and targets stay out of the summary.
    */
   bubbles: Omit<Bubble, 'text'>[]
   overflow: number
