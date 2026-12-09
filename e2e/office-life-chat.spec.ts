@@ -10,12 +10,13 @@
 //   chat bubble is gone within 1 s and never comes back during the interrupt.
 // - AC3: chat bubbles never overlap a real bubble, a nameplate or an approval cue; a permission
 //   request for a chatter replaces its chat bubble with the approval bubble. The scene summary
-//   never carries bubble text.
+//   never carries bubble text. US-004 T2: chat symbols are pixel sprites (box sized to them).
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { headObstacles } from '../src/renderer/engine/bubbles'
 import { TILE } from '../src/renderer/engine/layout'
 import { WANDER_TILES } from '../src/renderer/engine/routines'
 import type { SceneSummary } from '../src/renderer/engine/scene'
+import { CHAT_SPRITES } from '../src/renderer/engine/sprites'
 import { NO_BREAKS, launchApp, postEvent, readToken, type LaunchedApp } from './helpers'
 
 const SPEED = 10
@@ -235,6 +236,8 @@ async function waitTalking(window: Page): Promise<SceneSummary> {
   return found!
 }
 
+const SPRITE_WIDTHS = Object.values(CHAT_SPRITES).map((sprite) => sprite.w)
+
 const WANDER = new Set(WANDER_TILES.map((t) => `${t.x * TILE},${t.y * TILE}`))
 
 test('AC1: two resting agents meet on adjacent tiles, face each other, chat 3–6 s, walk back', async () => {
@@ -259,6 +262,12 @@ test('AC1: two resting agents meet on adjacent tiles, face each other, chat 3–
   expect(KEYS).toContain(chat[0].key)
   // The summary carries no bubble text.
   expect('text' in chat[0]).toBe(false)
+  // T2 (QA F1): the symbol is a 7-row pixel sprite at the world scale with a 2 world px margin,
+  // so the box is a whole number of world px: 11 tall, 11–12 wide (sprites 7–8 wide).
+  const scale = s.view!.scale
+  expect(chat[0].iconScale).toBe(scale)
+  expect(chat[0].h).toBe(11 * scale)
+  expect(SPRITE_WIDTHS.map((w) => (w + 4) * scale)).toContain(chat[0].w)
 
   // Both back at their seats, the chat over.
   await expect

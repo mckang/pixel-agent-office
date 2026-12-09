@@ -847,7 +847,7 @@ describe('AC3: chat bubbles are wordless and real bubbles / approval cues win', 
     }
   })
 
-  it('drawBubbles draws a chat bubble with its symbol only (fillText / fillRect)', () => {
+  it('drawBubbles draws a chat bubble as its symbol sprite only (fillRect, never fillText; T2)', () => {
     const texts: string[] = []
     const ctx = {
       canvas: { width: 960, height: 544 },
@@ -861,7 +861,8 @@ describe('AC3: chat bubbles are wordless and real bubbles / approval cues win', 
     } as unknown as OverlayContext
     const drawn = drawBubbles(ctx, [chatReq('c', 160, 120)], [], view(2, 2))
     expect(drawn.map((b) => b.kind)).toEqual(['chat'])
-    expect(texts).toEqual(['…'])
+    // US-004 T2 (QA F1): the symbol is a pixel sprite, no text at all (see engine.chat.us004.t2).
+    expect(texts).toEqual([])
   })
 
   it('no session data: over a long run every chat symbol is one of CHAT_SYMBOLS', () => {

@@ -13,6 +13,7 @@ import {
 import { DOOR, TILE, WORLD_WIDTH } from '../layout'
 import { HIGHLIGHT } from '../palette'
 import type { Nameplate } from '../sim'
+import { CHAT_SPRITES, PALETTE, TRANSPARENT, type Sprite } from '../sprites'
 import { ELLIPSIS, sanitizeLabel, truncateToWidth } from '../text'
 
 export interface OverlayView {
@@ -267,7 +268,8 @@ export function drawOverlay(
 const BUBBLE_COLOURS = {
   tool: { box: '#f4f1ea', text: '#1c1826', edge: '#3a3450' },
   approval: { box: '#fbd34d', text: '#2a1a00', edge: '#a85a00' },
-  // Chat symbols (office-life US-004): a softer, smaller-looking bubble than real ones.
+  // Chat symbols (office-life US-004): a softer, smaller-looking bubble than real ones; the
+  // symbol itself is a pixel sprite in its own palette colours (`text` unused).
   chat: { box: '#e4eef8', text: '#3a3450', edge: '#7c8aa8' }
 } as const
 
@@ -325,8 +327,32 @@ export function drawBubbles(
         if (half > 0) ctx.fillRect(b.tailX - half, bottom - edge + row, 2 * half, 1)
       }
     }
-    ctx.fillStyle = colours.text
-    ctx.fillText(b.text, b.textX, b.textY)
+    const icon = b.kind === 'chat' ? CHAT_SPRITES[b.text] : undefined
+    if (icon) {
+      drawIcon(ctx, icon, b.textX, b.textY, b.iconScale ?? 1)
+    } else if (b.kind !== 'chat') {
+      ctx.fillStyle = colours.text
+      ctx.fillText(b.text, b.textX, b.textY)
+    }
   }
   return bubbles
+}
+
+/**
+ * A chat symbol sprite (US-004 T2) as solid `scale` × `scale` device-px blocks, one fillRect per
+ * run of equal colour in a row: nearest-neighbour by construction, crisp at every scale / DPR.
+ */
+function drawIcon(ctx: OverlayContext, icon: Sprite, x: number, y: number, scale: number): void {
+  icon.rows.forEach((row, ry) => {
+    let start = 0
+    for (let rx = 1; rx <= row.length; rx++) {
+      if (rx < row.length && row[rx] === row[start]) continue
+      const key = row[start]
+      if (key !== TRANSPARENT) {
+        ctx.fillStyle = PALETTE[key]
+        ctx.fillRect(x + start * scale, y + ry * scale, (rx - start) * scale, scale)
+      }
+      start = rx
+    }
+  })
 }

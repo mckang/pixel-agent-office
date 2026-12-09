@@ -153,6 +153,29 @@ export const PAPERS = sprite(['kkkkkkk.', 'kHHHHHkk', 'khhhhHHk', 'kHHHHHHk', 'k
 
 export const MUG = sprite(['kkkk.', 'kHHkk', 'kRRkk', 'kRRk.', 'kkkk.'])
 
+/**
+ * Chat symbols (office-life US-004 T2): tiny hand-made pixel maps drawn in a chat bubble at the
+ * world's integer scale (crisp at every scale / DPR, no font or emoji involved). Keyed by the
+ * `CHAT_SYMBOLS` ids in bubbles.ts; nothing else can be drawn in a chat bubble. All 7 rows tall,
+ * so every chat bubble has the same height.
+ */
+export const CHAT_SPRITES: Readonly<Record<string, Sprite>> = {
+  // "…": three 2 × 2 dots.
+  '…': sprite(['........', '........', '........', 'gg.gg.gg', 'gg.gg.gg', '........', '........']),
+  // Coffee cup: steam, dark coffee under the rim, a white mug with a round handle.
+  '☕': sprite([
+    '..h..h..',
+    '.h..h...',
+    'kkkkkk..',
+    'kwwwwkk.',
+    'kHHHHk.k',
+    'kHHHHkk.',
+    '.kkkk...'
+  ]),
+  // Music note (a quaver): stem, flag and a filled head.
+  '♪': sprite(['...uu..', '...u.u.', '...u..u', '...u...', '.uuu...', 'uuuu...', '.uu....'])
+}
+
 /** Office chair whose occupant faces down (backrest at the top). */
 export const CHAIR_DOWN = sprite([
   '................',
