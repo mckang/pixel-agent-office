@@ -18,8 +18,14 @@
 // - AC1: demo visible + unfocused → tick interval 100–150 ms, partial-only redrawn ratio ≤ 0.1.
 // - AC4: demo hidden (60 s) and minimised (30 s) → renderer CPU median ≤ 1 %, main sends no
 //   state/event pushes; after show / restore every current agent is in the office within 1 s.
+// - US-006 AC3: 20 typing characters (injected events: 5 sessions × 4 agents, all on Edit; the
+//   demo mixes tools) with sparks and monitor glows, focused → frame work p95 ≤ 4 ms (rAF
+//   callback time of the ticks that drew; the perf probe needs the demo gate); unfocused →
+//   frame work p95 ≤ 4 ms, renderer CPU reported; the same office without sparks (Ambient life
+//   off) reported for comparison. Twenty characters changing typing frames on every draw are
+//   more than 12 damage rects, so these draws are full redraws (US-001 rule, unchanged).
 //
-// Runtime ≈ 4–5 min for both tests (CPU windows: 60 s + 60 s + 30 s).
+// Runtime ≈ 5–6 min for all three tests (CPU windows: 60 s + 60 s + 30 s + 30 s).
 import { expect, test } from '@playwright/test'
 import type { PerfSnapshot, RedrawStats } from '../src/shared/types'
 import type { SceneSummary } from '../src/renderer/engine/scene'
@@ -80,7 +86,8 @@ const INSTRUMENT = `(() => {
     const before = c.pixelOfficeDrawStats.draws
     const at = performance.now()
     cb(t)
-    qa.ticks.push({ at, drew: c.pixelOfficeDrawStats.draws > before })
+    const ms = performance.now() - at
+    qa.ticks.push({ at, ms, drew: c.pixelOfficeDrawStats.draws > before })
   })
   return true
 })()`
@@ -448,4 +455,114 @@ test('US-001 AC6/AC1/AC4: demo — focused frame p95, unfocused 8 fps with parti
     await sleep(1_000)
   }
   console.log('[office-life US-001] results:', JSON.stringify(results))
+})
+
+// US-006 AC3: the rAF callback times (ms) of the ticks that drew since tick `from`.
+const DRAW_TICK_MS = (from: number): string =>
+  `window.__ol.ticks.slice(${from}).filter((t) => t.drew).map((t) => t.ms)`
+
+test('US-006 AC3: 20 typing characters with sparks and glows — focused and unfocused frame p95 ≤ 4 ms @perf', async () => {
+  test.setTimeout(180_000)
+  app = await spawnInspected()
+  const a = app
+  await waitForOffice(a)
+  const pid = await rendererPid(a)
+  const token = readToken(a.userDataDir)
+  const post = async (body: Record<string, unknown>): Promise<void> => {
+    expect((await postEvent(a.port, token, body)).status).toBe(202)
+  }
+  for (const s of ['t1', 't2', 't3', 't4', 't5']) {
+    const at = { session_id: s, cwd: `/tmp/${s}` }
+    await post(hookEvent('SessionStart', at))
+    for (const id of ['a', 'b', 'c']) {
+      await post(hookEvent('SubagentStart', { ...at, agent_id: `${s}-${id}`, agent_type: 'x' }))
+    }
+    for (const agent of [undefined, `${s}-a`, `${s}-b`, `${s}-c`]) {
+      await post(
+        hookEvent('PreToolUse', {
+          ...at,
+          tool_name: 'Edit',
+          tool_use_id: `${s}-${agent ?? 'main'}-edit`,
+          tool_input: { file_path: `/tmp/${s}/src/app.ts` },
+          ...(agent && { agent_id: agent })
+        })
+      )
+    }
+  }
+  await expect.poll(async () => (await pageState(a)).characters, { timeout: 20_000 }).toBe(20)
+  await waitSettled(a)
+  await expect
+    .poll(async () => (await scene(a)).characters.filter((c) => c.anim === 'type').length)
+    .toBe(20)
+  await focusOffice(a, hasFocus(a))
+  await sleep(1_000)
+
+  // Focused: every tick that drew, its rAF callback time (step + draw).
+  const t0 = await pageState(a)
+  const effects: { particles: number; glows: number }[] = []
+  for (let i = 0; i < 6; i++) {
+    await sleep(1_000)
+    effects.push((await scene(a)).effects)
+  }
+  const t1 = await pageState(a)
+  const work = await inPage<number[]>(a, DRAW_TICK_MS(t0.ticks))
+  const focused = {
+    ticks: t1.ticks - t0.ticks,
+    frames: work.length,
+    p50: Math.round(percentile(work, 0.5) * 100) / 100,
+    p95: Math.round(percentile(work, 0.95) * 100) / 100,
+    max: Math.round(Math.max(0, ...work) * 100) / 100,
+    effects,
+    ...redrawBetween(t0, t1)
+  }
+  console.log('[office-life US-006 AC3] 20 typing, focused:', JSON.stringify(focused))
+  results['us006 focused'] = focused
+  expect(t1.focus).toBe(true)
+  expect(focused.frames).toBeGreaterThan(20)
+  for (const e of effects) {
+    expect(e.glows).toBe(20)
+    expect(e.particles).toBeGreaterThan(0)
+  }
+  expect(focused.p95).toBeLessThanOrEqual(FRAME_P95_MS)
+
+  // Unfocused: the ambient cadence with only small rects redrawn; CPU reported.
+  await blurOffice(a, hasFocus(a))
+  await sleep(1_000)
+  const u0 = await pageState(a)
+  const cpu = await cpuSamples(pid, 3)
+  const u1 = await pageState(a)
+  const uwork = await inPage<number[]>(a, DRAW_TICK_MS(u0.ticks))
+  const unfocused = {
+    cpuSamples: cpu,
+    cpuMedian: median(cpu),
+    p95: Math.round(percentile(uwork, 0.95) * 100) / 100,
+    ...redrawBetween(u0, u1)
+  }
+  console.log('[office-life US-006 AC3] 20 typing, unfocused:', JSON.stringify(unfocused))
+  results['us006 unfocused'] = unfocused
+  expect(u1.vis).toBe('visible')
+  expect(u1.focus).toBe(false)
+  expect(unfocused.draws).toBeGreaterThan(0)
+  expect(unfocused.p95).toBeLessThanOrEqual(FRAME_P95_MS)
+
+  // Reference without sparks (Ambient life off; glows stay): what the sparks add, reported.
+  await inPage(a, `window.pixelOffice.setPref('ambientLife', false)`)
+  await expect.poll(async () => (await scene(a)).ambient.life).toBe(false)
+  await focusOffice(a, hasFocus(a))
+  await sleep(1_000)
+  const n0 = await pageState(a)
+  await sleep(6_000)
+  const n1 = await pageState(a)
+  const nwork = await inPage<number[]>(a, DRAW_TICK_MS(n0.ticks))
+  const noSparks = {
+    frames: nwork.length,
+    p50: Math.round(percentile(nwork, 0.5) * 100) / 100,
+    p95: Math.round(percentile(nwork, 0.95) * 100) / 100,
+    effects: (await scene(a)).effects,
+    ...redrawBetween(n0, n1)
+  }
+  console.log('[office-life US-006 AC3] 20 typing, no sparks, focused:', JSON.stringify(noSparks))
+  results['us006 no sparks'] = noSparks
+  expect(noSparks.effects).toEqual({ particles: 0, glows: 20 })
+  console.log('[office-life US-006] results:', JSON.stringify(results))
 })

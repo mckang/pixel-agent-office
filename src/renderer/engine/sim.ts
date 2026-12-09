@@ -23,6 +23,8 @@
 // spot or an aisle tile, the sim walks there and back with the same targets / A* as everything
 // else. Any change that ends the rest (a tool, a prompt, an approval, quiet / stale, ambient life
 // off) cancels the break and the normal target applies at once.
+// office-life US-006: a character typing at its desk emits small sparks (particles.ts); they
+// stop with the typing, and ambient life off, leaving the seat or a quiet session clear them.
 import type { OfficeState, SessionState } from '../../shared/types'
 import { DEFAULT_AMBIENT, sameAmbient, type AmbientSettings } from './ambient'
 import {
@@ -67,6 +69,16 @@ import {
   type Routine,
   type RoutineGoal
 } from './routines'
+import {
+  clearEmitter,
+  createEmitter,
+  drawnParticles,
+  emitterWait,
+  keyboardOrigin,
+  updateEmitter,
+  type DrawnParticle,
+  type Emitter
+} from './particles'
 
 /**
  * `entering`: walking from the door to the seat. `seated`: at the seat (or overflow spot).
@@ -179,6 +191,8 @@ export interface Character {
   session: Pick<SessionState, 'status' | 'waiting'> | undefined
   /** Idle routine (office-life US-003). */
   routine: Routine
+  /** Typing sparks (office-life US-006). */
+  particles: Emitter
 }
 
 /** Per-character attention cue (glanceability design §3). */
@@ -291,6 +305,12 @@ export function createWorld(): World {
 export function setAmbient(world: World, next: AmbientSettings): boolean {
   if (sameAmbient(world.ambient, next)) return false
   world.ambient = { life: next.life, dayNight: next.dayNight, sound: next.sound }
+  // US-006 AC4: no sparks without ambient life, not even the ones still alive.
+  if (!next.life) {
+    let cleared = false
+    for (const c of world.characters.values()) if (clearEmitter(c.particles)) cleared = true
+    if (cleared) world.version++
+  }
   return true
 }
 
@@ -735,7 +755,8 @@ function spawn(
     attention: null,
     marker: -1,
     session: undefined,
-    routine: createRoutine(key)
+    routine: createRoutine(key),
+    particles: createEmitter(key)
   }
   world.characters.set(key, c)
   return c
@@ -927,6 +948,7 @@ export function step(world: World, dt: number): boolean {
       if (!world.characters.has(c.key)) continue
     }
     if (updateLook(world, c)) changed = true
+    if (updateParticlesOf(world, c)) changed = true
   }
   if (world.released) {
     // A seat or cluster held by a character walking out is free: seat whoever waits for it.
@@ -941,6 +963,24 @@ export function step(world: World, dt: number): boolean {
     throw error
   }
   return changed
+}
+
+/**
+ * Advances the character's typing sparks (US-006): spawning while it types at its own desk;
+ * the live ones finish their short life after it stops; cleared at once when it is not seated
+ * at its desk, its session is quiet (drawn dimmed) or ambient life is off. True when what is
+ * drawn changed.
+ */
+function updateParticlesOf(world: World, c: Character): boolean {
+  const atDesk = c.state === 'seated' && c.target.kind === 'home' && c.seat.kind === 'seat'
+  if (!atDesk || !world.ambient.life || c.attention === 'quiet') return clearEmitter(c.particles)
+  const origin = c.anim === 'type' ? keyboardOrigin(c.pose, c.x, c.y) : undefined
+  return updateEmitter(c.particles, world.time, origin)
+}
+
+/** Every live typing spark (US-006), keyed by its character, for the world renderer. */
+export function worldParticles(world: World): DrawnParticle[] {
+  return drawnParticles([...world.characters.values()].map((c) => [c.key, c.particles] as const))
 }
 
 /**
@@ -1007,6 +1047,8 @@ export function timeUntilChange(world: World): number {
     if (due !== undefined && due > world.routineTime) {
       next = Math.min(next, (due - world.routineTime) / world.routineSpeed)
     }
+    // Typing sparks: next spawn, rise or end (US-006); nothing once the last one is gone.
+    next = Math.min(next, emitterWait(c.particles, world.time))
   }
   return next
 }

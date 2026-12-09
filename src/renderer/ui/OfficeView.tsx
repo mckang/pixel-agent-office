@@ -33,7 +33,8 @@ import {
   setSessionAttention,
   step,
   timeUntilChange,
-  waitingClusters
+  waitingClusters,
+  worldParticles
 } from '../engine/sim'
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
 import {
@@ -87,6 +88,8 @@ import { outlinedKeys, selection } from './selection'
  * draw and by a wall-clock timer at the next lighting change (≤ 60 s apart, so a clock jump during
  * a long sleep is caught within a minute); only a change of the lit level redraws (full frame).
  * Day/night off → always day.
+ * office-life US-006: typing sparks (sim, gated by ambient life) and the monitor glow of PCs
+ * that are on (renderer, follows the lighting) are drawn with the world.
  */
 export function OfficeView({
   obstacleRef,
@@ -207,7 +210,13 @@ export function OfficeView({
         // Characters that walked out of the door are removed by the simulation step.
         const count = String(scene.characters.size)
         if (world.dataset['characters'] !== count) world.dataset['characters'] = count
-        renderer.draw(worldCtx, scene.characters.values(), waitingClusters(scene), outlined)
+        renderer.draw(
+          worldCtx,
+          scene.characters.values(),
+          waitingClusters(scene),
+          outlined,
+          worldParticles(scene)
+        )
         drawnVersion = scene.version
         worldStale = false
         syncPanelSide()
@@ -416,7 +425,8 @@ export function OfficeView({
             phase: renderer.lighting().phase,
             level: renderer.lighting().level,
             localTimeOverride
-          }
+          },
+          effects: renderer.effectCounts()
         })
       })
       // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005

@@ -185,6 +185,11 @@ export interface SceneSummary {
    * darkness level 0–31, plus the local time override in minutes (E2E / demo only; null = clock).
    */
   lighting: { phase: string; level: number; localTimeOverride: number | null }
+  /**
+   * Effects in the last world draw (office-life US-006): typing sparks and monitor glows drawn
+   * (counts only).
+   */
+  effects: { particles: number; glows: number }
 }
 
 /** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */

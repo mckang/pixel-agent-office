@@ -143,6 +143,12 @@ export const PC_BACK_ON = sprite(
 
 export const KEYBOARD = sprite(['kkkkkkkkkk', 'khHhHhHhHk', 'kkkkkkkkkk'])
 
+/**
+ * Typing spark (office-life US-006), one frame per step of its life: a 2 × 2 glint as it leaves
+ * the keyboard, a single pixel once it has risen. Light colours: drawn untinted at night.
+ */
+export const SPARK_FRAMES: readonly Sprite[] = [sprite(['CC', 'Cc']), sprite(['C'])]
+
 export const PAPERS = sprite(['kkkkkkk.', 'kHHHHHkk', 'khhhhHHk', 'kHHHHHHk', 'kkkkkkkk'])
 
 export const MUG = sprite(['kkkk.', 'kHHkk', 'kRRkk', 'kRRk.', 'kkkk.'])

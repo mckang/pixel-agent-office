@@ -20,6 +20,7 @@ import { PALETTE } from '../src/renderer/engine/sprites'
 import {
   curlSocketPost,
   launchApp,
+  NO_BREAKS,
   listeningStatus,
   postEvent,
   projectRoot,
@@ -42,7 +43,9 @@ test.afterEach(async () => {
 
 async function start(): Promise<Page> {
   errors.length = 0
-  launched = await launchApp()
+  // Ambient life off: typing sparks (office-life US-006) would sit on the typists' frames that
+  // are compared pixel for pixel below; breaks (US-003) would move idle agents.
+  launched = await launchApp({ prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   window.on('pageerror', (error) => errors.push(String(error)))
   window.on('console', (message) => {

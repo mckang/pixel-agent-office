@@ -264,3 +264,68 @@ export function litRoom(room: PixelBuffer, light: Lighting): PixelBuffer {
   for (const pool of WINDOW_POOLS) addPool(out, pool, WINDOW_LIGHT, light.window)
   return out
 }
+
+// --- Monitor glow (office-life US-006) --------------------------------------------------------
+
+/** Screen light around a PC that is on (`c` of the sprite palette, the lit screen colour). */
+export const GLOW_LIGHT: Rgb = [95, 205, 228]
+/** Glow opacity by day (subtle) and at full night (strong); linear in the darkness between. */
+export const GLOW_DAY_ALPHA = 0.4
+export const GLOW_NIGHT_ALPHA = 0.85
+
+/** Opacity of the monitor glow under `light`: stronger the darker it is. */
+export function glowAlpha(light: Pick<Lighting, 'strength'>): number {
+  const s = Math.min(1, Math.max(0, light.strength))
+  return Math.round((GLOW_DAY_ALPHA + (GLOW_NIGHT_ALPHA - GLOW_DAY_ALPHA) * s) * 1000) / 1000
+}
+
+/**
+ * The glow pool of seat `seat` of cluster `cluster`: a stepped ellipse centred on its monitor
+ * (the lit screen of a south seat, the lit back of a north seat), clipped to the inside of the
+ * cluster's table. The glow is drawn under the monitors and the characters, and since it never
+ * leaves the table top it never touches the bare floor (the waiting cluster tint), a face (north
+ * seat characters end above the table, south seat ones are drawn over it) or a walker (aisles).
+ * Undefined for an unknown seat.
+ */
+export function monitorGlowPool(cluster: number, seat: number): LightPool | undefined {
+  const c = CLUSTERS[cluster]
+  const s = c?.seats[seat]
+  if (!c || !s) return undefined
+  const sx = s.tile.x * TILE
+  // Monitor centre: the lit screen of a south seat sits at desk top − 10 (screen rows 4–8), the
+  // monitor back of a north seat at desk top − 3 (casing rows 2–10).
+  const cy = s.facing === 'up' ? s.desk.y * TILE - 4 : s.desk.y * TILE + 3
+  const pool = ellipsePool(sx + 8, cy, 14, s.facing === 'up' ? 10 : 9)
+  // Inside the table outline: (rect.y + 1) .. (rect.y + 3) tiles, 1 px border.
+  const x0 = c.rect.x * TILE + 1
+  const x1 = (c.rect.x + c.rect.w) * TILE - 1
+  const y0 = (c.rect.y + 1) * TILE + 1
+  const y1 = (c.rect.y + 3) * TILE - 1
+  const left = Math.max(pool.x, x0)
+  const top = Math.max(pool.y, y0)
+  const right = Math.min(pool.x + pool.w, x1)
+  const bottom = Math.min(pool.y + pool.h, y1)
+  const w = right - left
+  const h = bottom - top
+  const weights = new Float32Array(Math.max(0, w * h))
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      weights[py * w + px] = pool.weights[(top + py - pool.y) * pool.w + (left + px - pool.x)]
+    }
+  }
+  return { x: left, y: top, w, h, weights }
+}
+
+/** `pool` as an RGBA buffer of `colour` with the weights as alpha (transparent outside). */
+export function poolImage(pool: LightPool, colour: Rgb): PixelBuffer {
+  const out = createBuffer(pool.w, pool.h)
+  for (let i = 0; i < pool.w * pool.h; i++) {
+    const a = Math.round(pool.weights[i] * 255)
+    if (a <= 0) continue
+    out.data[i * 4] = colour[0]
+    out.data[i * 4 + 1] = colour[1]
+    out.data[i * 4 + 2] = colour[2]
+    out.data[i * 4 + 3] = a
+  }
+  return out
+}

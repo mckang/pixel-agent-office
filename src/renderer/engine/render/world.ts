@@ -14,6 +14,9 @@
 // tinted copies of their cached images, one set per lighting level. The attention cues — the
 // waiting cluster's floor tint, the selection outline and the `!` markers — are drawn from the
 // untinted images, so they keep their day colours at night (the overlay canvas is separate).
+// office-life US-006: a PC that is on gets a soft glow on its table (under the monitors and the
+// characters; stronger the darker it is), and typing sparks are drawn right after their
+// character. Both are light: drawn untinted. Both are damage items like everything else.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
 import { WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
@@ -26,11 +29,21 @@ import {
   type PixelBuffer
 } from '../room'
 import { drawOrder } from '../scene'
-import { MARKER_FRAMES, type Sprite } from '../sprites'
+import { MARKER_FRAMES, SPARK_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
 import { QUIET_ALPHA } from './overlay'
-import { DAY_LIGHTING, litRoom, multiplied, type Lighting } from '../lighting'
+import {
+  DAY_LIGHTING,
+  GLOW_LIGHT,
+  glowAlpha,
+  litRoom,
+  monitorGlowPool,
+  multiplied,
+  poolImage,
+  type Lighting
+} from '../lighting'
+import type { DrawnParticle } from '../particles'
 import {
   SafetyNet,
   diffItems,
@@ -73,6 +86,7 @@ export function createRoomLayer(factory: CanvasFactory = createCanvas): HTMLCanv
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set()
+const NO_PARTICLES: readonly DrawnParticle[] = []
 
 type Item = DrawItem<HTMLCanvasElement>
 
@@ -85,6 +99,14 @@ export interface DrawStats {
   ratioSum: number
   /** The most recent draw: full or not, rects redrawn, redrawn px / frame px (0 = nothing). */
   last: { full: boolean; rects: number; redrawnRatio: number } | undefined
+}
+
+/** Effects in the last draw (office-life US-006; E2E scene summary). */
+export interface EffectCounts {
+  /** Typing sparks drawn. */
+  particles: number
+  /** Monitor glows drawn. */
+  glows: number
 }
 
 export interface WorldRendererOptions {
@@ -118,6 +140,9 @@ export class WorldRenderer {
   private readonly spriteCache = new Map<Sprite, HTMLCanvasElement>()
   /** Floor tint per cluster, painted on first use. */
   private readonly tintCache = new Map<number, TintLayer | null>()
+  /** Monitor glow per seat (`cluster:seat`), painted on first use; never tinted. */
+  private readonly glowCache = new Map<string, TintLayer | null>()
+  private effects: EffectCounts = { particles: 0, glows: 0 }
   private tintSources: { room: PixelBuffer; floor: PixelBuffer } | undefined
   private readonly now: () => number
   /** The items of the last draw, by id (damage diff). */
@@ -220,6 +245,29 @@ export class WorldRenderer {
     return layer
   }
 
+  private glow(cluster: number, seat: number): TintLayer | null {
+    const key = `${cluster}:${seat}`
+    let layer = this.glowCache.get(key)
+    if (layer === undefined) {
+      const pool = monitorGlowPool(cluster, seat)
+      layer =
+        pool && pool.w > 0 && pool.h > 0
+          ? {
+              image: bufferToCanvas(poolImage(pool, GLOW_LIGHT), this.factory),
+              x: pool.x,
+              y: pool.y
+            }
+          : null
+      this.glowCache.set(key, layer)
+    }
+    return layer
+  }
+
+  /** Typing sparks and monitor glows of the last draw (US-006). */
+  effectCounts(): EffectCounts {
+    return { ...this.effects }
+  }
+
   /** Redraw the whole frame on the next draw (e.g. the visible canvas was resized or cleared). */
   fullRedraw(): void {
     this.forceFull = true
@@ -242,7 +290,8 @@ export class WorldRenderer {
   private collect(
     characters: Iterable<Character>,
     tinted: Iterable<number>,
-    outlined: ReadonlySet<string>
+    outlined: ReadonlySet<string>,
+    particles: readonly DrawnParticle[]
   ): { items: Item[]; cues: number } {
     const items: Item[] = []
     const add = (
@@ -260,6 +309,26 @@ export class WorldRenderer {
       if (layer) add(`t${cluster}`, layer.image, layer.x, layer.y)
     }
     const list = [...characters]
+    // Monitor glow (US-006): on the table, under the monitors and everyone; a state indicator,
+    // so not gated by ambient life / Reduce motion. Its strength follows the lighting level.
+    const glowing = new Set<string>()
+    const alpha = glowAlpha(this.light)
+    for (const c of list) {
+      if (!c.screenOn || c.seat.kind !== 'seat') continue
+      const id = `g${c.cluster}:${c.seat.index}`
+      if (glowing.has(id)) continue
+      const layer = this.glow(c.cluster, c.seat.index)
+      if (!layer) continue
+      glowing.add(id)
+      add(id, layer.image, layer.x, layer.y, alpha)
+    }
+    const sparks = new Map<string, DrawnParticle[]>()
+    for (const p of particles) {
+      const own = sparks.get(p.owner)
+      if (own) own.push(p)
+      else sparks.set(p.owner, [p])
+    }
+    let sparkCount = 0
     let cues = items.length
     if (list.length > 0) {
       for (const item of drawOrder(list)) {
@@ -272,8 +341,14 @@ export class WorldRenderer {
           }
           const image = this.characterImage(palette, pose, anim, frame, flip)
           // Quiet sessions (glanceability US-002) are drawn see-through over the room.
-          const alpha = attention === 'quiet' ? QUIET_ALPHA : 1
-          add(`c${key}`, image, x + offset.x, y + offset.y, alpha, sortY)
+          const quiet = attention === 'quiet' ? QUIET_ALPHA : 1
+          add(`c${key}`, image, x + offset.x, y + offset.y, quiet, sortY)
+          // Typing sparks right after their character (US-006): over its torso / above its
+          // head, under whatever is in front of it. Light: untinted.
+          for (const p of sparks.get(key) ?? NO_PARTICLES) {
+            add(`f${p.id}`, this.spriteImage(SPARK_FRAMES[p.stage], false), p.x, p.y, 1, sortY)
+            sparkCount++
+          }
         } else {
           const { sprite, x, y, sortY } = item.prop
           add(`p${x},${y},${sortY}`, this.spriteImage(sprite), x, y, 1, sortY)
@@ -287,6 +362,7 @@ export class WorldRenderer {
         add(`m${c.key}`, this.spriteImage(MARKER_FRAMES[c.marker === 1 ? 1 : 0], false), at.x, at.y)
       }
     }
+    this.effects = { particles: sparkCount, glows: glowing.size }
     return { items, cues }
   }
 
@@ -314,7 +390,8 @@ export class WorldRenderer {
     }
     // Room tints, characters and props. Lighting (office-life US-005, ADR-005 §5) is already in
     // their images: the lit room layer and the tinted character / prop images; the waiting
-    // cluster tints and selection outlines among them are untinted.
+    // cluster tints and selection outlines among them are untinted, and so are the monitor
+    // glows and typing sparks (light, US-006).
     paint(0, cues)
     // Attention markers: untinted, over everything.
     paint(cues, items.length)
@@ -324,18 +401,20 @@ export class WorldRenderer {
   /**
    * Composes the world buffer and blits it to `target` (sized world × scale). `tinted`: clusters
    * of sessions waiting for an approval; `outlined`: keys of the characters drawn with the
-   * selection outline. Only the rects whose items changed since the last draw are recomposed
-   * and uploaded (office-life US-001); the whole frame on the first draw, after `fullRedraw()`,
-   * on a target size change, when the damage is too large and at least every `SAFETY_NET_MS`.
+   * selection outline; `particles`: the typing sparks (US-006). Only the rects whose items
+   * changed since the last draw are recomposed and uploaded (office-life US-001); the whole frame
+   * on the first draw, after `fullRedraw()`, on a target size change, when the damage is too
+   * large and at least every `SAFETY_NET_MS`.
    */
   draw(
     target: CanvasRenderingContext2D,
     characters: Iterable<Character> = [],
     tinted: Iterable<number> = [],
-    outlined: ReadonlySet<string> = NO_KEYS
+    outlined: ReadonlySet<string> = NO_KEYS,
+    particles: readonly DrawnParticle[] = NO_PARTICLES
   ): void {
     const now = this.now()
-    const { items, cues } = this.collect(characters, tinted, outlined)
+    const { items, cues } = this.collect(characters, tinted, outlined, particles)
     const damage = this.pending
     this.pending = []
     this.items = diffItems(this.items, items, damage)
