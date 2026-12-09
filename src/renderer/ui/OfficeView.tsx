@@ -4,6 +4,7 @@ import { browserLoopHost, createLoop } from '../engine/loop'
 import {
   bubbleRequests,
   bubbleSignature,
+  chatKeepOut,
   headObstacles,
   withoutText,
   type Bubble,
@@ -129,6 +130,7 @@ export function OfficeView({
     /** Content of the overlay last drawn ('' after a clear: always redrawn). */
     let overlaySig = ''
     let heads: HeadObstacle[] = []
+    let keepOut: Box[] = []
     const measured = new Map<string, number>()
     let drawnVersion = -1
     let drawnLabels = -1
@@ -224,7 +226,8 @@ export function OfficeView({
         // (not on every sprite frame), so idle sleeping is unaffected.
         requests = bubbleRequests(scene.characters.values(), bubbleOptions)
         heads = headObstacles(scene.characters.values())
-        const sig = bubbleSignature(requests, heads)
+        keepOut = chatKeepOut(waitingClusters(scene))
+        const sig = bubbleSignature(requests, heads, keepOut)
         if (sig !== bubbleSig) {
           bubbleSig = sig
           overlayStale = true
@@ -239,7 +242,8 @@ export function OfficeView({
         if (!requests) {
           requests = bubbleRequests(scene.characters.values(), bubbleOptions)
           heads = headObstacles(scene.characters.values())
-          bubbleSig = bubbleSignature(requests, heads)
+          keepOut = chatKeepOut(waitingClusters(scene))
+          bubbleSig = bubbleSignature(requests, heads, keepOut)
         }
         // Skip the text redraw when its content is unchanged (office-life US-001: snapshots
         // and cue refreshes mark the overlay stale without changing what it shows).
@@ -248,7 +252,16 @@ export function OfficeView({
           overlaySig = sig
           labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
           const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
-          bubbles = drawBubbles(overlayCtx, requests, obstacles, view, bubbleSlots, measured, heads)
+          bubbles = drawBubbles(
+            overlayCtx,
+            requests,
+            obstacles,
+            view,
+            bubbleSlots,
+            measured,
+            heads,
+            keepOut
+          )
           bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
         }
         overlayStale = false

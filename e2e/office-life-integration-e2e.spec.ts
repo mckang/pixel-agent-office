@@ -16,7 +16,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type ElectronApplication, type Locator, type Page } from '@playwright/test'
-import { headObstacles } from '../src/renderer/engine/bubbles'
+import { chatKeepOut, headObstacles } from '../src/renderer/engine/bubbles'
 import { type Pose } from '../src/renderer/engine/characters'
 import { markerPosition } from '../src/renderer/engine/cues'
 import { CLUSTERS, TILE } from '../src/renderer/engine/layout'
@@ -213,13 +213,38 @@ function cueBoxes(s: SceneSummary): Box[] {
       }
     })
 }
+/**
+ * Device-px floor highlights of the waiting clusters (US-004 T3: chat bubbles stay out of them),
+ * from the clusters of the characters showing the waiting cue.
+ */
+function waitZones(s: SceneSummary): Box[] {
+  const v = s.view!
+  const ox = Math.round(v.left * v.dpr)
+  const oy = Math.round(v.top * v.dpr)
+  const clusters = new Set(
+    s.characters.filter((c) => c.attention === 'waiting').map((c) => c.cluster)
+  )
+  return chatKeepOut(clusters).map((r) => {
+    const x = Math.round(ox + r.x * v.scale)
+    const y = Math.round(oy + r.y * v.scale)
+    return {
+      x,
+      y,
+      w: Math.round(ox + (r.x + r.w) * v.scale) - x,
+      h: Math.round(oy + (r.y + r.h) * v.scale) - y
+    }
+  })
+}
 const hit = (a: Box, b: Box): boolean =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
 
-/** In-page sampler (20 ms): approval character never leaves / loses its hand; chat overlaps. */
+/**
+ * In-page sampler (20 ms): approval character never leaves / loses its hand; chat overlaps with
+ * real bubbles and with the waiting highlights set in `window.__olZones` (US-004 T3).
+ */
 const SAMPLER = `(() => {
   const c = document.querySelector('[data-testid="office-canvas"]')
-  const g = (window.__ol = { askMoves: [], overlaps: [], chats: 0, routines: {}, maxParticles: 0, samples: 0 })
+  const g = (window.__ol = { askMoves: [], overlaps: [], zoneHits: [], chats: 0, routines: {}, maxParticles: 0, samples: 0 })
   g.timer = setInterval(() => {
     const s = c.pixelOfficeScene
     g.samples++
@@ -233,12 +258,16 @@ const SAMPLER = `(() => {
     for (const b of chats) for (const r of s.bubbles)
       if (r.kind !== 'chat' && b.x < r.x + r.w && r.x < b.x + b.w && b.y < r.y + r.h && r.y < b.y + b.h && g.overlaps.length < 20)
         g.overlaps.push(b.key + ' over ' + r.kind + ' ' + r.key)
+    for (const b of chats) for (const z of window.__olZones || [])
+      if (b.x < z.x + z.w && z.x < b.x + b.w && b.y < z.y + z.h && z.y < b.y + b.h && g.zoneHits.length < 20)
+        g.zoneHits.push(b.key + ' in ' + JSON.stringify(z) + ' slot ' + b.slot)
   }, 20)
   return true
 })()`
 interface Sampled {
   askMoves: string[]
   overlaps: string[]
+  zoneHits: string[]
   chats: number
   routines: Record<string, number>
   maxParticles: number
@@ -342,6 +371,12 @@ test('J1+J2: busy office by day, dusk and night — breaks, chat, sparks, glow; 
   test.setTimeout(180_000)
   const window = await start()
   await busyOffice(window)
+  // US-004 T3: the waiting cluster's highlight, checked by the sampler on every chat bubble.
+  const zones = waitZones(await scene(window))
+  expect(zones).toHaveLength(1)
+  await window.evaluate((z) => {
+    ;(window as unknown as { __olZones: Box[] }).__olZones = z
+  }, zones)
 
   const s = await waitChat(window)
   const chatters = s.characters.filter((c) => c.routine === 'chat').map((c) => c.key)
@@ -374,6 +409,8 @@ test('J1+J2: busy office by day, dusk and night — breaks, chat, sparks, glow; 
   // Over ~5 s of busy office: marker always pixel-exact, chat never over its cue box.
   let markerMisses = 0
   let cueHits = 0
+  let zoneHits = 0
+  let chatReads = 0
   let reads = 0
   const until = Date.now() + 5_000
   while (Date.now() < until) {
@@ -382,6 +419,10 @@ test('J1+J2: busy office by day, dusk and night — breaks, chat, sparks, glow; 
     if ((await markerFrameShown(window, a)) < 0) markerMisses++
     for (const b of now.bubbles.filter((x) => x.kind === 'chat'))
       for (const h of cueBoxes(now)) if (hit(b, h)) cueHits++
+    for (const b of now.bubbles.filter((x) => x.kind === 'chat')) {
+      chatReads++
+      for (const z of waitZones(now)) if (hit(b, z)) zoneHits++
+    }
     reads++
   }
   check(
@@ -416,8 +457,15 @@ test('J1+J2: busy office by day, dusk and night — breaks, chat, sparks, glow; 
     sampled.overlaps.length === 0,
     `chat over real bubbles: ${JSON.stringify(sampled.overlaps)}`
   )
+  check(
+    'J1.chat-out-of-waiting-highlight',
+    sampled.zoneHits.length === 0 && zoneHits === 0,
+    `zone ${JSON.stringify(zones[0])}; ${sampled.chats} sampled chat frames, ${chatReads} chat reads; hits: ${JSON.stringify(sampled.zoneHits)} / ${zoneHits}`
+  )
   expect(sampled.askMoves).toEqual([])
   expect(sampled.overlaps).toEqual([])
+  expect(sampled.zoneHits).toEqual([])
+  expect(zoneHits).toBe(0)
   expect(markerMisses).toBe(0)
   expect(cueHits).toBe(0)
 

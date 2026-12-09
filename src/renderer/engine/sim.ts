@@ -61,6 +61,7 @@ import { markerFrame, timeToNextPulse } from './cues'
 import {
   CHAT_JOIN_S,
   CHAT_SPOTS,
+  chatSpotClear,
   WANDER_TILES,
   cancelRoutine,
   chatLine,
@@ -523,7 +524,15 @@ function availability(world: World, self: Character): Availability {
   return {
     freeSpots: (use) => spotsOf(use).filter((i) => !spots.has(i)),
     freeTiles: () => WANDER_TILES.filter(free),
-    chatSpots: () => CHAT_SPOTS.filter(([a, b]) => free(a) && free(b)),
+    // US-004 T3: a chat bubble has its default slot only, so pairs whose bubbles a shown label
+    // would block are not offered.
+    chatSpots: () =>
+      CHAT_SPOTS.filter(
+        (spot) =>
+          free(spot[0]) &&
+          free(spot[1]) &&
+          chatSpotClear(spot, world.nameplates, world.overflow > 0)
+      ),
     partners: () => {
       const out: ChatPartner[] = []
       for (const c of world.characters.values()) {

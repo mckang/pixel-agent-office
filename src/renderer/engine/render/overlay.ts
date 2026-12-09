@@ -275,7 +275,8 @@ const BUBBLE_COLOURS = {
 
 /**
  * Lays out and draws the speech bubbles over what `drawOverlay` drew (call it after, with the
- * labels it returned as obstacles; `heads`: soft obstacles, see `layoutBubbles`). `measured` caches text widths for the current font (clear
+ * labels it returned as obstacles; `heads`: soft obstacles, `keepOut`: areas chat bubbles never
+ * enter, see `layoutBubbles`). `measured` caches text widths for the current font (clear
  * it when the view changes); `previous` holds the slots drawn last time (see `layoutBubbles`).
  */
 export function drawBubbles(
@@ -285,7 +286,8 @@ export function drawBubbles(
   view: OverlayView,
   previous?: ReadonlyMap<string, number>,
   measured: Map<string, number> = new Map(),
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): Bubble[] {
   if (requests.length === 0) return []
   const size = bubbleFontSize(view)
@@ -302,7 +304,7 @@ export function drawBubbles(
     }
     return width
   }
-  const bubbles = layoutBubbles(requests, obstacles, view, measure, previous, heads)
+  const bubbles = layoutBubbles(requests, obstacles, view, measure, previous, heads, keepOut)
   const edge = Math.max(1, Math.round(view.dpr))
   for (const b of bubbles) {
     const colours = BUBBLE_COLOURS[b.kind]

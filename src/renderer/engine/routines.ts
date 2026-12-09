@@ -426,6 +426,35 @@ function standingBox(t: Tile): { x: number; y: number; w: number; h: number } {
   return { x: t.x * TILE, y: t.y * TILE - 8, w: TILE, h: 24 }
 }
 
+/**
+ * Worst-case world px area of a chat bubble in its default slot over a character standing on `t`
+ * (US-004 T3): the 12 × 11 symbol box, its tail (up to 7 px at scale 1 / dpr 2) and the layout
+ * gap, centred above the head.
+ */
+function chatBubbleArea(t: Tile): { x: number; y: number; w: number; h: number } {
+  return { x: t.x * TILE, y: t.y * TILE - 30, w: TILE, h: 23 }
+}
+
+/**
+ * True when the chat bubbles of a pair at `spot` (default slot only, US-004 T3) stay clear of the
+ * shown labels at their largest: the nameplates anchored at `plates` (world px centres) and, when
+ * `overflow`, the "+N" label. Otherwise a nameplate would block the bubble on every turn.
+ */
+export function chatSpotClear(
+  spot: ChatSpot,
+  plates: readonly { x: number; y: number }[],
+  overflow: boolean
+): boolean {
+  const labels = plates.map((p) => ({
+    x: p.x - LABEL_HALF_W,
+    y: p.y - LABEL_ABOVE,
+    w: 2 * LABEL_HALF_W,
+    h: LABEL_ABOVE + LABEL_BELOW
+  }))
+  if (overflow) labels.push(OVERFLOW_LABEL)
+  return spot.every((t) => !labels.some((l) => overlaps(l, chatBubbleArea(t))))
+}
+
 const overlaps = (
   a: { x: number; y: number; w: number; h: number },
   b: { x: number; y: number; w: number; h: number }

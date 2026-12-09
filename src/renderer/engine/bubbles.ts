@@ -16,10 +16,13 @@
 // US-004 T2: the symbol is a small pixel sprite (sprites.ts `CHAT_SPRITES`) drawn at the world's
 // integer scale, the bubble sized to it; a walking character showing a cue (marker / raised
 // hand) is a hard obstacle for chat bubbles only (real bubbles ignore walkers, as before).
+// US-004 T3 (integration E2E F1): chat bubbles are decorative, so they take only their default
+// slot (centred, straight above the speaker: no lifted slot, no long leader) or are skipped, and
+// the floor highlight of a waiting cluster is a hard obstacle for them (`chatKeepOut`).
 import type { AgentState, SessionState } from '../../shared/types'
 import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
-import { MARKER_BUBBLE_LIFT } from './cues'
+import { clusterTintRect, MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
 import { CHAT_SPRITES } from './sprites'
 import { sanitizeLabel, truncateToWidth } from './text'
@@ -213,15 +216,20 @@ export function bubbleRequests(
  */
 export function bubbleSignature(
   requests: readonly BubbleRequest[],
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): string {
   const bubbles = requests
     .map(
       (r) => `${r.key}\u0000${r.kind}\u0000${r.x},${r.y},${r.pose},${r.lift ?? 0}\u0000${r.text}`
     )
     .join('\u0001')
-  if (heads.length === 0) return bubbles
-  return `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}${h.cue ? '!' : ''}${h.moving ? '~' : ''}`).join('\u0001')}`
+  const withHeads =
+    heads.length === 0
+      ? bubbles
+      : `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}${h.cue ? '!' : ''}${h.moving ? '~' : ''}`).join('\u0001')}`
+  if (keepOut.length === 0) return withHeads
+  return `${withHeads}\u0004${keepOut.map((b) => `${b.x},${b.y},${b.w},${b.h}`).join('\u0001')}`
 }
 
 export interface Box {
@@ -229,6 +237,19 @@ export interface Box {
   y: number
   w: number
   h: number
+}
+
+/**
+ * World px areas a chat bubble never enters (US-004 T3): the floor highlight of every waiting
+ * cluster (`clusterTintRect`), so a chat symbol is never read as part of an approval wait.
+ */
+export function chatKeepOut(waitingClusters: Iterable<number>): Box[] {
+  const out: Box[] = []
+  for (const cluster of waitingClusters) {
+    const rect = clusterTintRect(cluster)
+    if (rect) out.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h })
+  }
+  return out
 }
 
 /**
@@ -409,7 +430,9 @@ const clamp = (value: number, min: number, max: number): number =>
  * head is taken whenever there is one (the previous spot first); otherwise the free spot
  * covering the least head area. They never cause a bubble to be dropped.
  * Chat bubbles (US-004) are placed after all tool and approval bubbles; for them the approval
- * cues among `heads` are hard obstacles, so a chat bubble is dropped rather than cover one.
+ * cues among `heads` and the `keepOut` areas (world px, see `chatKeepOut`) are hard obstacles.
+ * A chat bubble only ever takes its default slot (0: centred straight above the speaker); when
+ * that is not free it is dropped (US-004 T3).
  */
 export function layoutBubbles(
   requests: readonly BubbleRequest[],
@@ -417,7 +440,8 @@ export function layoutBubbles(
   view: OverlayView,
   measure: (text: string) => number,
   previous: ReadonlyMap<string, number> = new Map(),
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): Bubble[] {
   const size = bubbleFontSize(view)
   const padX = Math.max(2, Math.round(size * 0.4))
@@ -457,8 +481,22 @@ export function layoutBubbles(
   // Walkers (only listed when they show a cue) are never soft obstacles: real bubble placement
   // is exactly what it was without them.
   const softBoxes = headBoxes.filter((head) => head.moving !== true)
-  // Approval cues, still or walking, are hard obstacles for chat bubbles (US-004 AC3).
-  const cueBoxes = headBoxes.filter((head) => head.cue === true)
+  // Approval cues, still or walking, and the waiting clusters' highlights are hard obstacles
+  // for chat bubbles (US-004 AC3, T3).
+  const toDevice = (area: Box): Box => {
+    const x = Math.round(originX + area.x * view.scale)
+    const y = Math.round(originY + area.y * view.scale)
+    return {
+      x,
+      y,
+      w: Math.round(originX + (area.x + area.w) * view.scale) - x,
+      h: Math.round(originY + (area.y + area.h) * view.scale) - y
+    }
+  }
+  const chatHard: Box[] = [
+    ...headBoxes.filter((head) => head.cue === true),
+    ...keepOut.map(toDevice)
+  ]
   // Chat symbols are pixel sprites at the world's integer scale with a 2 world px margin.
   const iconScale = Math.max(1, Math.round(view.scale))
   const iconPad = 2 * iconScale
@@ -495,15 +533,18 @@ export function layoutBubbles(
       }
     }
     const blockers =
-      request.kind === 'chat' ? [...obstacles, ...placed, ...cueBoxes] : [...obstacles, ...placed]
+      request.kind === 'chat' ? [...obstacles, ...placed, ...chatHard] : [...obstacles, ...placed]
     const others = softBoxes.filter((head) => head.key !== request.key)
     const free = (box: Box): boolean => blockers.every((b) => !overlaps(box, b, gap))
     const headCover = (box: Box): number =>
       others.reduce((sum, head) => sum + overlapArea(box, head), 0)
     const before = previous.get(request.key)
-    // The previous spot first (no hopping), then the candidates in order.
-    const tryOrder = candidates.map((_, i) => i)
-    if (before !== undefined && candidates[before]) tryOrder.unshift(before)
+    // The previous spot first (no hopping), then the candidates in order. A chat bubble has its
+    // default slot only (decorative: never lifted on a leader, never shifted sideways).
+    const tryOrder = request.kind === 'chat' ? [0] : candidates.map((_, i) => i)
+    if (request.kind !== 'chat' && before !== undefined && candidates[before]) {
+      tryOrder.unshift(before)
+    }
     let slot = -1
     let best = Infinity
     for (const i of tryOrder) {
