@@ -215,4 +215,135 @@ describe('createStateFeed', () => {
     fake.push(snapshot(1))
     expect(listener).toHaveBeenCalledTimes(1)
   })
+
+  describe('getState on becoming visible (ADR-006 missed show, OL-SRE-3)', () => {
+    /** Sources whose getState answers are resolved by hand, in any order. */
+    function manualSources(): {
+      fake: ReturnType<typeof fakeSources>
+      answers: ((state: OfficeState) => void)[]
+    } {
+      const answers: ((state: OfficeState) => void)[] = []
+      const fake = fakeSources()
+      fake.sources.getState = () => {
+        fake.calls.getState++
+        return new Promise((done) => answers.push(done))
+      }
+      return { fake, answers }
+    }
+    const flushPromises = async (): Promise<void> => {
+      for (let i = 0; i < 3; i++) await Promise.resolve()
+    }
+
+    it('a missed show (no push after it): the visible fetch brings the office up to date', async () => {
+      const { fake, answers } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      const seen: number[] = []
+      feed.subscribe((s) => seen.push(s.updatedAt))
+      answers[0]!(snapshot(1))
+      await flushPromises()
+      expect(seen).toEqual([1])
+
+      // Hidden: main gates its pushes, then misses the show → no push arrives.
+      fake.setVisible(false)
+      expect(fake.calls.getState).toBe(1)
+      fake.setVisible(true)
+      expect(fake.calls.getState).toBe(2)
+      answers[1]!(snapshot(5))
+      await flushPromises()
+      expect(seen).toEqual([1, 5])
+      expect(feed.latest()?.updatedAt).toBe(5)
+    })
+
+    it('a push that arrives after the request wins over its answer', async () => {
+      const { fake, answers } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      const seen: number[] = []
+      feed.subscribe((s) => seen.push(s.updatedAt))
+      answers[0]!(snapshot(1))
+      await flushPromises()
+      fake.setVisible(false)
+      fake.setVisible(true)
+      fake.push(snapshot(9)) // main's replay on show
+      answers[1]!(snapshot(8)) // answered later, but older than the push
+      await flushPromises()
+      expect(seen).toEqual([1, 9])
+      expect(feed.latest()?.updatedAt).toBe(9)
+    })
+
+    it('answers out of order: an older request never overwrites a newer answer', async () => {
+      const { fake, answers } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      const seen: number[] = []
+      feed.subscribe((s) => seen.push(s.updatedAt))
+      fake.setVisible(false)
+      fake.setVisible(true)
+      expect(answers).toHaveLength(2)
+      answers[1]!(snapshot(6))
+      await flushPromises()
+      answers[0]!(snapshot(2))
+      await flushPromises()
+      expect(seen).toEqual([6])
+    })
+
+    it('ordered by updatedAt: an older in-flight push arriving after a newer answer is kept out', async () => {
+      const { fake, answers } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      const seen: number[] = []
+      feed.subscribe((s) => seen.push(s.updatedAt))
+      answers[0]!(snapshot(1))
+      await flushPromises()
+      fake.setVisible(false)
+      fake.setVisible(true)
+      fake.push(snapshot(2)) // sent before the hide, arrives after the show's request
+      answers[1]!(snapshot(3)) // main missed the show: only the answer brings state 3
+      await flushPromises()
+      expect(seen).toEqual([1, 2, 3])
+      expect(feed.latest()?.updatedAt).toBe(3)
+    })
+
+    it('an answer with the same updatedAt is applied (a mute change keeps the stamp)', async () => {
+      const { fake, answers } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      const seen: OfficeState[] = []
+      feed.subscribe((s) => seen.push(s))
+      fake.push(snapshot(4))
+      fake.setVisible(false)
+      fake.setVisible(true)
+      const muted = snapshot(4)
+      answers[1]!(muted)
+      await flushPromises()
+      expect(feed.latest()).toBe(muted)
+      expect(seen[seen.length - 1]).toBe(muted)
+    })
+
+    it('nothing while hidden, one request per hidden → visible transition', () => {
+      const { fake } = manualSources()
+      const feed = createStateFeed(fake.sources)
+      feed.subscribe(vi.fn())
+      expect(fake.calls.getState).toBe(1)
+      fake.setVisible(false)
+      fake.setVisible(false)
+      expect(fake.calls.getState).toBe(1)
+      fake.setVisible(true)
+      fake.setVisible(true) // a visibility event without a change
+      expect(fake.calls.getState).toBe(2)
+    })
+
+    it('a failing visible fetch is logged; pushes keep working', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const fake = fakeSources(Promise.reject(new Error('ipc down')))
+      const feed = createStateFeed(fake.sources)
+      const listener = vi.fn()
+      feed.subscribe(listener)
+      fake.setVisible(false)
+      fake.setVisible(true)
+      await flushPromises()
+      expect(console.error).toHaveBeenCalledWith(
+        '[pixel-office] getState failed',
+        expect.any(Error)
+      )
+      fake.push(snapshot(1))
+      expect(listener).toHaveBeenCalledTimes(1)
+    })
+  })
 })

@@ -38,13 +38,7 @@ import {
   worldParticles
 } from '../engine/sim'
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
-import {
-  DAY_LIGHTING,
-  lightingAt,
-  lightingWakeMs,
-  localMinutesOf,
-  minuteOfDay
-} from '../engine/lighting'
+import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitTest } from '../engine/hit'
 import { attentionClock } from './clock'
@@ -52,6 +46,7 @@ import { createAmbientSource } from './ambientSource'
 import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
 import { stateFeed } from './sharedStateFeed'
+import { createLightingClock } from './lightingClock'
 import { outlinedKeys, selection } from './selection'
 
 /**
@@ -150,34 +145,33 @@ export function OfficeView({
       window.pixelOffice.sceneProbe === true && typeof window.pixelOffice.localTime === 'number'
         ? minuteOfDay(window.pixelOffice.localTime)
         : null
-    let lightingTimer: number | undefined
 
     const localMinutes = (): number => localTimeOverride ?? localMinutesOf(new Date())
 
     /**
      * Day/night lighting at the current local time (day when day/night is off) handed to the
      * renderer; true when what is drawn changed (the renderer then redraws the whole frame).
+     * Its timer wakes at the next lighting change (at most 60 s ahead) and redraws only when the
+     * drawn lighting changed: at most one redraw per minute, no loop ticks otherwise (US-005
+     * AC5). While hidden it only re-arms; showing the window draws, and every draw re-reads the
+     * clock. A lighting throw → constant day for the run, one log, timer still re-armed
+     * (OL-SRE-1).
      */
-    const syncLighting = (): boolean => {
-      const light = scene.ambient.dayNight ? lightingAt(localMinutes()) : DAY_LIGHTING
-      if (!renderer.setLighting(light)) return false
-      worldStale = true
-      return true
-    }
-
-    /**
-     * Wakes at the next lighting change (at most 60 s ahead) and redraws only when the drawn
-     * lighting changed: at most one redraw per minute, no loop ticks otherwise (US-005 AC5).
-     * While hidden it only re-arms; showing the window draws, and every draw re-reads the clock.
-     */
-    const scheduleLighting = (): void => {
-      if (lightingTimer !== undefined) window.clearTimeout(lightingTimer)
-      lightingTimer = window.setTimeout(() => {
-        lightingTimer = undefined
-        if (document.visibilityState === 'visible' && syncLighting()) loop.markDirty()
-        scheduleLighting()
-      }, lightingWakeMs(localMinutes()))
-    }
+    const lighting = createLightingClock({
+      dayNight: () => scene.ambient.dayNight,
+      localMinutes,
+      apply: (light) => {
+        if (!renderer.setLighting(light)) return false
+        worldStale = true
+        return true
+      },
+      visible: () => document.visibilityState === 'visible',
+      redraw: () => loop.markDirty(),
+      setTimer: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimer: (id) => window.clearTimeout(id)
+    })
+    const syncLighting = lighting.sync
+    const scheduleLighting = lighting.schedule
 
     /**
      * Re-derives the attention cues (quiet sessions, approval waits and their age) at `now`;
@@ -558,8 +552,7 @@ export function OfficeView({
     loop.start()
 
     return () => {
-      if (lightingTimer !== undefined) window.clearTimeout(lightingTimer)
-      lightingTimer = undefined
+      lighting.stop()
       refreshBubblesRef.current = undefined
       window.pixelOffice.perf?.attach(undefined)
       unsubscribeState()

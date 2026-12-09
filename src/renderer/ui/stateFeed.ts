@@ -6,6 +6,9 @@
 // This feed receives each snapshot once and keeps the latest. While the page is hidden it only
 // stores it (`latest()` stays current, e.g. for a cheap `attentionOf`); when the page becomes
 // visible again the latest snapshot is handed to every subscriber that has not seen it yet.
+// On becoming visible it also asks main for the current snapshot once (ADR-006 risk mitigation,
+// OL-SRE-3): a missed show/restore in main's push gate would otherwise leave the office stale
+// until the next push. An answer never replaces a newer snapshot (compared by `updatedAt`).
 import type { OfficeState } from '../../shared/types'
 
 type Listener = (state: OfficeState) => void
@@ -13,7 +16,7 @@ type Listener = (state: OfficeState) => void
 export interface StateFeedSources {
   /** Main's pushes; returns an unsubscribe function (never called: the feed lives as long as the page). */
   onState: (callback: Listener) => () => void
-  /** The current snapshot (asked once, when the first subscriber arrives). */
+  /** The current snapshot (asked when the first subscriber arrives and on each show). */
   getState: () => Promise<OfficeState>
   /** Whether the page is visible now. */
   visible: () => boolean
@@ -61,25 +64,41 @@ export function createStateFeed(sources: StateFeedSources): StateFeed {
     }
   }
 
-  const start = (): void => {
-    if (started) return
-    started = true
-    let pushed = false
-    sources.onState((state) => {
-      pushed = true
-      latest = state
-      flush()
-    })
-    sources.onVisibility(flush)
-    // A pushed snapshot is newer than whatever this request returns.
+  /**
+   * Asks main for the current snapshot. Main stamps every change with `updatedAt`, so the answer
+   * is applied unless the feed already holds a newer snapshot (a push or another answer, in
+   * whatever order they arrive; QA-R2). An equal stamp is applied too: a mute change re-sends the
+   * same `updatedAt` with other content, and an equal snapshot only costs one reconcile.
+   */
+  const fetchState = (): void => {
     sources
       .getState()
       .then((state) => {
-        if (pushed) return
+        if (latest && state.updatedAt < latest.updatedAt) return
         latest = state
         flush()
       })
       .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
+  }
+
+  const start = (): void => {
+    if (started) return
+    started = true
+    let wasVisible = sources.visible()
+    sources.onState((state) => {
+      // Pushes arrive in main's send order: always the newest.
+      latest = state
+      flush()
+    })
+    sources.onVisibility(() => {
+      const visible = sources.visible()
+      const shown = visible && !wasVisible
+      wasVisible = visible
+      flush()
+      // Nothing while hidden; one request per hidden → visible transition.
+      if (shown) fetchState()
+    })
+    fetchState()
   }
 
   return {

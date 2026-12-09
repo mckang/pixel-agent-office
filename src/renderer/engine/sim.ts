@@ -90,6 +90,7 @@ import {
   type DrawnParticle,
   type Emitter
 } from './particles'
+import { logAmbientDisabled } from './ambientFailure'
 
 /**
  * `entering`: walking from the door to the seat. `seated`: at the seat (or overflow spot).
@@ -266,8 +267,16 @@ export interface World {
   routineTime: number
   /** 1 normally; > 1 only from the scene-probe-gated E2E probe (`setRoutineSpeed`). */
   routineSpeed: number
-  /** The error to report from the next `step` (the loop logs it), then cleared. */
+  /**
+   * The routine (or typing-effects) error to report from the next `step` (the loop logs it),
+   * then cleared.
+   */
   routineError: unknown
+  /**
+   * A typing-effects (particles) update threw: every spark is cleared and none is spawned for the
+   * rest of the run; the sim step goes on for every character (OL-SRE-1).
+   */
+  effectsOff: boolean
 }
 
 /** Upper bound of `setRoutineSpeed`. */
@@ -309,6 +318,7 @@ export function createWorld(): World {
     ambient: { ...DEFAULT_AMBIENT },
     routinesOff: false,
     routineError: undefined,
+    effectsOff: false,
     routineTime: 0,
     routineSpeed: 1
   }
@@ -619,6 +629,7 @@ function updateRoutineOf(world: World, c: Character): void {
       if (partner) joinChat(partner.routine, c.key, chat)
     }
   } catch (error) {
+    if (!world.routinesOff) logAmbientDisabled('routines', error)
     world.routinesOff = true
     world.routineError ??= error
     for (const other of world.characters.values()) cancelRoutine(other.routine)
@@ -1076,6 +1087,36 @@ export function step(world: World, dt: number): boolean {
  * drawn changed.
  */
 function updateParticlesOf(world: World, c: Character): boolean {
+  if (world.effectsOff) return false
+  try {
+    return updateEmitterOf(world, c)
+  } catch (error) {
+    disableEffects(world, error)
+    return true
+  }
+}
+
+/**
+ * Fail-safe (OL-SRE-1, QA-R1): effects off for the run, every spark gone, the step goes on for
+ * the other characters; the error is reported once from the next step (like a routine throw).
+ * Tripped by a throw in the emitter update, wait (`timeUntilChange`) or draw list
+ * (`worldParticles`), so a corrupt emitter can neither stop the step nor stall the loop.
+ */
+function disableEffects(world: World, error: unknown): void {
+  if (world.effectsOff) return
+  world.effectsOff = true
+  world.routineError ??= error
+  logAmbientDisabled('effects', error)
+  for (const other of world.characters.values()) {
+    try {
+      clearEmitter(other.particles)
+    } catch {
+      other.particles = createEmitter(other.key)
+    }
+  }
+}
+
+function updateEmitterOf(world: World, c: Character): boolean {
   const atDesk = c.state === 'seated' && c.target.kind === 'home' && c.seat.kind === 'seat'
   if (!atDesk || !world.ambient.life || c.attention === 'quiet') return clearEmitter(c.particles)
   const origin = c.anim === 'type' ? keyboardOrigin(c.pose, c.x, c.y) : undefined
@@ -1084,7 +1125,13 @@ function updateParticlesOf(world: World, c: Character): boolean {
 
 /** Every live typing spark (US-006), keyed by its character, for the world renderer. */
 export function worldParticles(world: World): DrawnParticle[] {
-  return drawnParticles([...world.characters.values()].map((c) => [c.key, c.particles] as const))
+  if (world.effectsOff) return []
+  try {
+    return drawnParticles([...world.characters.values()].map((c) => [c.key, c.particles] as const))
+  } catch (error) {
+    disableEffects(world, error)
+    return []
+  }
 }
 
 /**
@@ -1132,7 +1179,9 @@ export function timeToNextFrame(anim: CharacterAnim, time: number, phase: number
  * step), else the nearest sprite frame change (incl. an approval marker's pulse) or timed goal
  * change (end of a linger at a place
  * or of the desk cooldown after a churn snap); `Infinity` with no characters. The render loop
- * sleeps this long (QA US-002 m8), so it must never overshoot a pending change.
+ * sleeps this long (QA US-002 m8), so it must never overshoot a pending change. A throwing
+ * spark emitter trips the effects fail-safe here (QA-R1) instead of throwing, so the loop never
+ * stalls on it.
  */
 export function timeUntilChange(world: World): number {
   let next = Infinity
@@ -1160,9 +1209,19 @@ export function timeUntilChange(world: World): number {
       }
     }
     // Typing sparks: next spawn, rise or end (US-006); nothing once the last one is gone.
-    next = Math.min(next, emitterWait(c.particles, world.time))
+    if (!world.effectsOff) next = Math.min(next, sparkWait(world, c))
   }
   return next
+}
+
+/** `emitterWait`, tripping the effects fail-safe (and then Infinity) when the emitter throws. */
+function sparkWait(world: World, c: Character): number {
+  try {
+    return emitterWait(c.particles, world.time)
+  } catch (error) {
+    disableEffects(world, error)
+    return Infinity
+  }
 }
 
 /** Characters in draw order (back to front). */
