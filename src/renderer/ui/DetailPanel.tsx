@@ -6,6 +6,7 @@ import { eventFeed } from './sharedFeed'
 import { recentTools } from './recentTools'
 import { panelSide } from './panelSide'
 import { selection, type Selection } from './selection'
+import { stateFeed } from './sharedStateFeed'
 
 /** Re-render interval for the ages while the panel is open. */
 const TICK_MS = 1_000
@@ -47,20 +48,8 @@ export function DetailPanel({
     { model: DetailModel; hidden: DetailModel; json: string } | undefined
   >(undefined)
 
-  useEffect(() => {
-    let pushed = false
-    const unsubscribe = window.pixelOffice.onState((next) => {
-      pushed = true
-      setState(next)
-    })
-    window.pixelOffice
-      .getState()
-      .then((current) => {
-        if (!pushed) setState(current)
-      })
-      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
-    return unsubscribe
-  }, [])
+  // Snapshots from the shared feed: none while the window is hidden, the latest on show.
+  useEffect(() => stateFeed().subscribe(setState), [])
 
   useEffect(() => {
     if (!selected) return undefined

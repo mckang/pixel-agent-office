@@ -31,6 +31,7 @@ import { MARKER_FRAMES, PC_BACK, PC_BACK_ON, PC_FRONT_ON } from '../src/renderer
 import {
   curlSocketPost,
   launchApp,
+  NO_BREAKS,
   listeningStatus,
   postEvent,
   projectRoot,
@@ -39,6 +40,7 @@ import {
   waitSettled,
   type LaunchedApp
 } from './helpers'
+import { applyGlow, glowTolerance } from './glowReference'
 
 /** Shoe colour of every palette (characters.ts key 'b'). */
 const SHOES = characterColours(PALETTES[0])['b']
@@ -59,7 +61,9 @@ const canvas = (window: Page): Locator => window.getByTestId('office-canvas')
 
 async function start(): Promise<Page> {
   errors.length = 0
-  launched = await launchApp()
+  // Ambient life off (US-003 breaks, US-006 typing sparks): the pixel references below cover
+  // the characters' action frames, not the ambient effects (office-life-effects.spec).
+  launched = await launchApp({ prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   window.on('pageerror', (error) => errors.push(String(error)))
   window.on('console', (message) => {
@@ -190,6 +194,8 @@ function applyTint(out: PixelBuffer, summary: SceneSummary): void {
 function reference(summary: SceneSummary, frame: number, markerFrame = 0): PixelBuffer {
   const out = paintRoom()
   applyTint(out, summary)
+  // office-life US-006: the glow of each PC that is on, under the screens and characters.
+  applyGlow(out, summary)
   const litNorth = new Set<string>()
   for (const c of summary.characters) {
     const s = seatOf(c)
@@ -242,12 +248,10 @@ function mismatches(
     const y = Math.floor(i / WORLD_WIDTH)
     if (region && !region(x, y)) continue
     const o = i * 4
-    const ok = refs.some(
-      (r) =>
-        r.data[o] === pixels[o] &&
-        r.data[o + 1] === pixels[o + 1] &&
-        r.data[o + 2] === pixels[o + 2]
-    )
+    const ok = refs.some((r) => {
+      const t = glowTolerance(r, i)
+      return [0, 1, 2].every((k) => Math.abs(r.data[o + k] - pixels[o + k]) <= t)
+    })
     if (!ok) bad.push(`${x},${y}`)
   }
   return bad
@@ -393,6 +397,14 @@ test('QA layering + m6: a full office with mixed actions and raised hands equals
   // the room (with the lit back where on) — no legs, feet or body pixels in front of the monitor.
   const room = paintRoom()
   applyTint(room, summary)
+  applyGlow(room, summary)
+  // The lit south screens are drawn over their glow (US-006), as in `reference`.
+  for (const c of summary.characters) {
+    const s = seatOf(c)
+    if (!c.screenOn || s.kind !== 'seat') continue
+    const seat = CLUSTERS[c.cluster].seats[s.index]
+    if (seat.facing === 'up') blit(room, PC_FRONT_ON, seat.tile.x * TILE, seat.desk.y * TILE - 10)
+  }
   for (const prop of FOREGROUND_PROPS) {
     if (prop.sprite !== PC_BACK) continue
     const c = summary.characters.find((ch) => {

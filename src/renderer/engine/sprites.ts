@@ -143,9 +143,38 @@ export const PC_BACK_ON = sprite(
 
 export const KEYBOARD = sprite(['kkkkkkkkkk', 'khHhHhHhHk', 'kkkkkkkkkk'])
 
+/**
+ * Typing spark (office-life US-006), one frame per step of its life: a 2 × 2 glint as it leaves
+ * the keyboard, a single pixel once it has risen. Light colours: drawn untinted at night.
+ */
+export const SPARK_FRAMES: readonly Sprite[] = [sprite(['CC', 'Cc']), sprite(['C'])]
+
 export const PAPERS = sprite(['kkkkkkk.', 'kHHHHHkk', 'khhhhHHk', 'kHHHHHHk', 'kkkkkkkk'])
 
 export const MUG = sprite(['kkkk.', 'kHHkk', 'kRRkk', 'kRRk.', 'kkkk.'])
+
+/**
+ * Chat symbols (office-life US-004 T2): tiny hand-made pixel maps drawn in a chat bubble at the
+ * world's integer scale (crisp at every scale / DPR, no font or emoji involved). Keyed by the
+ * `CHAT_SYMBOLS` ids in bubbles.ts; nothing else can be drawn in a chat bubble. All 7 rows tall,
+ * so every chat bubble has the same height.
+ */
+export const CHAT_SPRITES: Readonly<Record<string, Sprite>> = {
+  // "…": three 2 × 2 dots.
+  '…': sprite(['........', '........', '........', 'gg.gg.gg', 'gg.gg.gg', '........', '........']),
+  // Coffee cup: steam, dark coffee under the rim, a white mug with a round handle.
+  '☕': sprite([
+    '..h..h..',
+    '.h..h...',
+    'kkkkkk..',
+    'kwwwwkk.',
+    'kHHHHk.k',
+    'kHHHHkk.',
+    '.kkkk...'
+  ]),
+  // Music note (a quaver): stem, flag and a filled head.
+  '♪': sprite(['...uu..', '...u.u.', '...u..u', '...u...', '.uuu...', 'uuuu...', '.uu....'])
+}
 
 /** Office chair whose occupant faces down (backrest at the top). */
 export const CHAIR_DOWN = sprite([
@@ -399,3 +428,109 @@ export function floorTile(variant: number): string[][] {
   }
   return tile
 }
+
+// --- Lounge corner (office-life US-002) ------------------------------------------------------
+
+type Fill = (x: number, y: number, w: number, h: number, key: string) => void
+
+/** A transparent `w` × `h` grid with a rect fill, turned into a Sprite (props built from blocks). */
+function blocks(w: number, h: number, paint: (fill: Fill) => void): Sprite {
+  const grid: string[][] = Array.from({ length: h }, () => Array<string>(w).fill(TRANSPARENT))
+  paint((x, y, fw, fh, key) => {
+    for (let py = Math.max(0, y); py < Math.min(h, y + fh); py++) {
+      for (let px = Math.max(0, x); px < Math.min(w, x + fw); px++) grid[py][px] = key
+    }
+  })
+  return sprite(grid.map((row) => row.join('')))
+}
+
+/** Outlined box: `key` inside a 1 px 'k' outline. */
+function box(fill: Fill, x: number, y: number, w: number, h: number, key: string): void {
+  fill(x, y, w, h, 'k')
+  fill(x + 1, y + 1, w - 2, h - 2, key)
+}
+
+/**
+ * Coffee counter, 32 × 22 (2 tiles): a wooden cabinet with an espresso machine and two mugs on
+ * top. Its base stands on the bottom of its tile; the machine rises into the tile above.
+ */
+export const COFFEE_COUNTER = blocks(32, 22, (fill) => {
+  // Cabinet: top surface, front face with two doors, outline.
+  box(fill, 0, 9, 32, 13, 'W')
+  fill(1, 10, 30, 1, 'D')
+  fill(1, 11, 30, 1, 'd')
+  fill(1, 12, 30, 1, 'o')
+  fill(1, 20, 30, 1, 'w')
+  fill(15, 13, 2, 7, 'w')
+  fill(12, 15, 2, 1, 'h')
+  fill(18, 15, 2, 1, 'h')
+  // Espresso machine: body, control strip with LEDs, dark recess with a nozzle and a cup.
+  box(fill, 3, 0, 12, 11, 'g')
+  fill(4, 1, 10, 1, 'G')
+  fill(5, 2, 8, 2, 'K')
+  fill(6, 2, 1, 1, 'e')
+  fill(8, 2, 1, 1, 'r')
+  fill(6, 5, 6, 5, 'K')
+  fill(8, 5, 2, 1, 'h')
+  box(fill, 7, 7, 4, 3, 'H')
+  // Two mugs on the counter.
+  box(fill, 19, 5, 4, 5, 'H')
+  fill(20, 7, 2, 2, 'R')
+  fill(23, 6, 1, 2, 'k')
+  box(fill, 25, 6, 4, 4, 'H')
+  fill(26, 7, 2, 2, 'b')
+})
+
+/** Water cooler, 16 × 26: an upturned blue bottle on a white dispenser with two taps. */
+export const WATER_COOLER = blocks(16, 26, (fill) => {
+  // Bottle (upside down): body, shoulder, neck into the dispenser.
+  box(fill, 4, 0, 8, 9, 'c')
+  fill(5, 1, 1, 7, 'C')
+  fill(5, 3, 6, 1, 'b')
+  fill(6, 9, 4, 2, 'k')
+  fill(7, 9, 2, 2, 'c')
+  // Dispenser body with shaded sides, taps (hot, cold) and a drip tray; dark base.
+  box(fill, 2, 10, 12, 16, 'H')
+  fill(3, 11, 10, 1, 'h')
+  fill(3, 12, 1, 12, 'h')
+  fill(12, 12, 1, 12, 'h')
+  fill(5, 14, 2, 2, 'r')
+  fill(9, 14, 2, 2, 'b')
+  fill(4, 17, 8, 1, 'g')
+  fill(3, 23, 10, 2, 'g')
+})
+
+/**
+ * Two-seat sofa against the bottom wall, 32 × 20, seen from behind: armrests, two seat cushions,
+ * then the backrest nearest the viewer (rows 10+, see SOFA_BACK).
+ */
+export const SOFA = blocks(32, 20, (fill) => {
+  // Armrests.
+  box(fill, 0, 0, 5, 12, 'r')
+  box(fill, 27, 0, 5, 12, 'r')
+  fill(1, 1, 3, 1, 'R')
+  fill(28, 1, 3, 1, 'R')
+  // Seat cushions.
+  box(fill, 4, 2, 12, 9, 'r')
+  box(fill, 16, 2, 12, 9, 'r')
+  fill(5, 3, 10, 1, 'R')
+  fill(17, 3, 10, 1, 'R')
+  fill(5, 9, 10, 1, 't')
+  fill(17, 9, 10, 1, 't')
+  // Backrest: lit top edge, buttoned back, shadow at the floor.
+  box(fill, 0, 10, 32, 10, 'r')
+  fill(1, 11, 30, 1, 'R')
+  fill(1, 18, 30, 1, 't')
+  for (const bx of [8, 16, 24]) fill(bx, 14, 1, 1, 't')
+})
+
+/** First row of SOFA that belongs to the backrest. */
+export const SOFA_BACK_ROW = 10
+
+/**
+ * Only the backrest of SOFA. Drawn again over a character on the sofa so the backrest hides
+ * their lower body (same idea as CHAIR_UP_BACK).
+ */
+export const SOFA_BACK = sprite(
+  SOFA.rows.map((row, y) => (y < SOFA_BACK_ROW ? TRANSPARENT.repeat(row.length) : row))
+)

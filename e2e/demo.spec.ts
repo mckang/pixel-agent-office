@@ -209,17 +209,16 @@ test('AC3: unfocused window → at most 15 fps (demo running) @perf', async () =
   expect(refocused.ticksPerSecond).toBeGreaterThan(unfocused.ticksPerSecond)
 })
 
-/** Counts rAF callbacks and blits onto the visible world canvas, from the page itself. */
+/**
+ * Counts rAF callbacks from the page itself; frames are read from the world renderer's own draw
+ * counter (scene-probe getter `pixelOfficeDrawStats`), not drawImage calls: since office-life
+ * US-001 a partial redraw uploads one rect per drawImage, or none when no pixel changed.
+ */
 const COUNTERS = `(() => {
   const w = window
-  w.__perf = { raf: 0, draws: 0, states: [] }
+  w.__perf = { raf: 0, states: [] }
   const raf = w.requestAnimationFrame.bind(w)
   w.requestAnimationFrame = (cb) => raf((t) => { w.__perf.raf++; cb(t) })
-  const original = CanvasRenderingContext2D.prototype.drawImage
-  CanvasRenderingContext2D.prototype.drawImage = function (...args) {
-    if (this.canvas && this.canvas.dataset && this.canvas.dataset.testid === 'office-canvas') w.__perf.draws++
-    return original.apply(this, args)
-  }
   const c = document.querySelector('[data-testid="office-canvas"]')
   new MutationObserver(() => w.__perf.states.push(c.dataset.loop))
     .observe(c, { attributes: true, attributeFilter: ['data-loop'] })
@@ -234,8 +233,11 @@ interface PageCounters {
 
 const counters = (window: Page): Promise<PageCounters> =>
   window.evaluate(() => {
-    const p = (window as unknown as { __perf: PageCounters }).__perf
-    return { raf: p.raf, draws: p.draws, states: [...p.states] }
+    const p = (window as unknown as { __perf: Omit<PageCounters, 'draws'> }).__perf
+    const world = document.querySelector('[data-testid="office-canvas"]') as unknown as {
+      pixelOfficeDrawStats: { draws: number }
+    }
+    return { raf: p.raf, draws: world.pixelOfficeDrawStats.draws, states: [...p.states] }
   })
 
 test('AC2: idle characters only → the loop sleeps between sprite frames (no 60 Hz ticking) @perf', async () => {

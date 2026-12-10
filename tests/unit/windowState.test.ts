@@ -575,6 +575,9 @@ describe('app menu template', () => {
     const template = appMenuTemplate({
       compact: true,
       alwaysOnTop: false,
+      ambientLife: true,
+      dayNight: true,
+      sound: false,
       onToggle: (key) => toggled.push(key)
     })
     expect(template.map((i) => i.role ?? i.label)).toEqual([

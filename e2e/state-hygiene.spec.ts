@@ -23,7 +23,8 @@ import {
   readToken,
   socketPathOf,
   waitSettled,
-  type LaunchedApp
+  type LaunchedApp,
+  NO_BREAKS
 } from './helpers'
 
 let launched: LaunchedApp | undefined
@@ -38,7 +39,8 @@ test.afterEach(async () => {
 
 async function start(): Promise<Page> {
   errors.length = 0
-  launched = await launchApp()
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  launched = await launchApp({ prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   window.on('pageerror', (error) => errors.push(String(error)))
   window.on('console', (message) => {

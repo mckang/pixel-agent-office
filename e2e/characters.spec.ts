@@ -15,7 +15,8 @@ import {
   readToken,
   socketPathOf,
   waitSettled,
-  type LaunchedApp
+  type LaunchedApp,
+  NO_BREAKS
 } from './helpers'
 
 const EVIDENCE_DIR = join(projectRoot, '.10x', 'evidence', 'office-renderer')
@@ -29,7 +30,8 @@ test.afterEach(async () => {
 })
 
 async function start(): Promise<Page> {
-  launched = await launchApp()
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  launched = await launchApp({ prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   await expect(window.getByRole('status')).toHaveText(
     listeningStatus(launched.port, socketPathOf(launched.userDataDir))

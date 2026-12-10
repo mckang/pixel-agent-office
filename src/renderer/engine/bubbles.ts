@@ -9,15 +9,35 @@
 // glanceability US-008: other characters' heads (and a waiting character's `!` marker) are soft
 // obstacles — a spot covering one is used only when no clear spot exists; `hideTargets` shows
 // the tool name only.
+// office-life US-004: two characters chatting on a break take turns showing a wordless `chat`
+// bubble with a fixed symbol (CHAT_SYMBOLS only, never session data). Chat bubbles are placed
+// after every real bubble and are skipped when they would overlap one, a nameplate or an
+// approval cue (a waiting character's marker / raised hand): real bubbles always win.
+// US-004 T2: the symbol is a small pixel sprite (sprites.ts `CHAT_SPRITES`) drawn at the world's
+// integer scale, the bubble sized to it; a walking character showing a cue (marker / raised
+// hand) is a hard obstacle for chat bubbles only (real bubbles ignore walkers, as before).
+// US-004 T3 (integration E2E F1): chat bubbles are decorative, so they take only their default
+// slot (centred, straight above the speaker: no lifted slot, no long leader) or are skipped, and
+// the floor highlight of a waiting cluster is a hard obstacle for them (`chatKeepOut`).
 import type { AgentState, SessionState } from '../../shared/types'
 import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
-import { MARKER_BUBBLE_LIFT } from './cues'
+import { clusterTintRect, MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
+import { CHAT_SPRITES } from './sprites'
 import { sanitizeLabel, truncateToWidth } from './text'
 
-/** `tool`: what the agent runs now. `approval`: it waits for the user to approve a tool. */
-export type BubbleKind = 'tool' | 'approval'
+/**
+ * `tool`: what the agent runs now. `approval`: it waits for the user to approve a tool. `chat`:
+ * a wordless chat symbol (US-004).
+ */
+export type BubbleKind = 'tool' | 'approval' | 'chat'
+
+/**
+ * The only symbols a chat bubble ever shows (US-004 AC3: no generated text, no session data).
+ * Ids of the pixel sprites in `CHAT_SPRITES` (never drawn as text).
+ */
+export const CHAT_SYMBOLS: readonly string[] = ['…', '☕', '♪']
 
 export interface BubbleContent {
   kind: BubbleKind
@@ -160,18 +180,25 @@ export function bubbleRequests(
     bubble?: BubbleContent
     /** `waiting`: the character shows the approval marker (bubble goes above it). */
     attention?: string | null
+    /** Chat symbol shown while chatting (US-004); a real bubble of the character wins. */
+    chat?: string
   }>,
   options: BubbleOptions = {}
 ): BubbleRequest[] {
   const hideTargets = options.hideTargets === true
   const out: BubbleRequest[] = []
   for (const c of characters) {
-    if (!c.bubble) continue
-    const text = shownBubbleText(c.bubble, hideTargets)
+    const content: BubbleContent | undefined =
+      c.bubble ??
+      (c.chat !== undefined && CHAT_SYMBOLS.includes(c.chat)
+        ? { kind: 'chat', text: c.chat }
+        : undefined)
+    if (!content) continue
+    const text = shownBubbleText(content, hideTargets)
     if (!text) continue
     out.push({
       key: c.key,
-      kind: c.bubble.kind,
+      kind: content.kind,
       text,
       x: c.x,
       y: c.y,
@@ -189,15 +216,20 @@ export function bubbleRequests(
  */
 export function bubbleSignature(
   requests: readonly BubbleRequest[],
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): string {
   const bubbles = requests
     .map(
       (r) => `${r.key}\u0000${r.kind}\u0000${r.x},${r.y},${r.pose},${r.lift ?? 0}\u0000${r.text}`
     )
     .join('\u0001')
-  if (heads.length === 0) return bubbles
-  return `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}`).join('\u0001')}`
+  const withHeads =
+    heads.length === 0
+      ? bubbles
+      : `${bubbles}\u0002${heads.map((h) => `${h.key}\u0000${h.x},${h.y},${h.w},${h.h}${h.cue ? '!' : ''}${h.moving ? '~' : ''}`).join('\u0001')}`
+  if (keepOut.length === 0) return withHeads
+  return `${withHeads}\u0004${keepOut.map((b) => `${b.x},${b.y},${b.w},${b.h}`).join('\u0001')}`
 }
 
 export interface Box {
@@ -208,6 +240,19 @@ export interface Box {
 }
 
 /**
+ * World px areas a chat bubble never enters (US-004 T3): the floor highlight of every waiting
+ * cluster (`clusterTintRect`), so a chat symbol is never read as part of an approval wait.
+ */
+export function chatKeepOut(waitingClusters: Iterable<number>): Box[] {
+  const out: Box[] = []
+  for (const cluster of waitingClusters) {
+    const rect = clusterTintRect(cluster)
+    if (rect) out.push({ x: rect.x, y: rect.y, w: rect.w, h: rect.h })
+  }
+  return out
+}
+
+/**
  * A character's head in world px (US-008, ADR-004 §8, m21): a soft obstacle for the other
  * characters' bubbles. Includes the raised hand of a blocked character and, while it waits for
  * an approval, its `!` marker in both pulse frames (US-001 QA F2).
@@ -215,6 +260,16 @@ export interface Box {
 export interface HeadObstacle extends Box {
   /** Character key: a bubble never avoids its own head. */
   key: string
+  /**
+   * An approval cue (the `!` marker of a waiting character, or a raised hand): a chat bubble
+   * never covers it (US-004 AC3).
+   */
+  cue?: true
+  /**
+   * A walking character showing a cue (US-004 T2): a hard obstacle for chat bubbles only, never
+   * a soft head obstacle for real bubbles (their placement ignores walkers).
+   */
+  moving?: true
 }
 
 /**
@@ -233,6 +288,9 @@ const RAISED_HAND_END_COL = CHARACTER_WIDTH
  * Walkers are left out: they pass under bubbles in a moment, and avoiding them would make every
  * bubble they pass hop away and back. Stable across sprite frames (the marker box covers both
  * pulse frames), so it changes only when a character arrives, leaves or its cue changes.
+ * Exception (US-004 T2): a walker showing a cue (`!` marker or raised hand) is listed with
+ * `moving`, so chat bubbles never cover it; its box spans the whole frame width (the raised arm
+ * is mirrored when walking left) from the marker / hand top down to the chin.
  */
 export function headObstacles(
   characters: Iterable<{
@@ -248,8 +306,23 @@ export function headObstacles(
 ): HeadObstacle[] {
   const out: HeadObstacle[] = []
   for (const c of characters) {
-    if (!c.present || (c.state !== 'seated' && c.state !== 'atPlace')) continue
+    if (!c.present) continue
     const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
+    if (c.state !== 'seated' && c.state !== 'atPlace') {
+      if (c.attention !== 'waiting' && !c.raisedHand) continue
+      const top = c.attention === 'waiting' ? 1 - MARKER_BUBBLE_LIFT : 0
+      out.push({
+        key: c.key,
+        x: c.x + offset.x,
+        y: c.y + offset.y + top,
+        w: CHARACTER_WIDTH,
+        // One row more than the head: the walk cycle may bob by a pixel.
+        h: HEAD_END_ROW + 1 - top,
+        cue: true,
+        moving: true
+      })
+      continue
+    }
     const top = c.attention === 'waiting' ? 1 - MARKER_BUBBLE_LIFT : c.raisedHand ? 0 : HEAD_TOP_ROW
     const right = c.raisedHand ? RAISED_HAND_END_COL : HEAD_END_COL
     out.push({
@@ -257,7 +330,8 @@ export function headObstacles(
       x: c.x + offset.x + HEAD_LEFT_COL,
       y: c.y + offset.y + top,
       w: right - HEAD_LEFT_COL,
-      h: HEAD_END_ROW - top
+      h: HEAD_END_ROW - top,
+      ...((c.attention === 'waiting' || c.raisedHand) && { cue: true as const })
     })
   }
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
@@ -268,9 +342,14 @@ export interface Bubble extends Box {
   kind: BubbleKind
   /** Truncated text (never exposed through the E2E scene summary). */
   text: string
-  /** Text origin (left, middle baseline), device px. */
+  /**
+   * Text origin (left, middle baseline), device px. Chat bubbles: top-left of the symbol sprite,
+   * drawn with `iconScale` device px per sprite pixel.
+   */
   textX: number
   textY: number
+  /** Chat bubbles only: device px per sprite pixel (the world's integer scale). */
+  iconScale?: number
   /**
    * Device px of the point the tail points at (top of the character's frame, or of its approval
    * marker).
@@ -350,6 +429,10 @@ const clamp = (value: number, min: number, max: number): number =>
  * `heads` (world px, US-008) are soft: among the free spots, one covering no other character's
  * head is taken whenever there is one (the previous spot first); otherwise the free spot
  * covering the least head area. They never cause a bubble to be dropped.
+ * Chat bubbles (US-004) are placed after all tool and approval bubbles; for them the approval
+ * cues among `heads` and the `keepOut` areas (world px, see `chatKeepOut`) are hard obstacles.
+ * A chat bubble only ever takes its default slot (0: centred straight above the speaker); when
+ * that is not free it is dropped (US-004 T3).
  */
 export function layoutBubbles(
   requests: readonly BubbleRequest[],
@@ -357,11 +440,12 @@ export function layoutBubbles(
   view: OverlayView,
   measure: (text: string) => number,
   previous: ReadonlyMap<string, number> = new Map(),
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): Bubble[] {
   const size = bubbleFontSize(view)
   const padX = Math.max(2, Math.round(size * 0.4))
-  const h = Math.round(size * 1.35)
+  const textHeight = Math.round(size * 1.35)
   const tail = Math.max(2, Math.round(size * 0.35))
   const gap = Math.max(1, Math.round(view.dpr))
   const originX = Math.round(view.left * view.dpr)
@@ -372,13 +456,16 @@ export function layoutBubbles(
     Math.max(maxText, measure(`${APPROVAL_PREFIX} ${'M'.repeat(APPROVAL_TOOL_CHARS)}`))
   )
 
+  // Chat bubbles (US-004) always after every real one: real bubbles win placement.
   const rank = (r: BubbleRequest): number =>
-    (r.kind === 'approval' ? 0 : 4) + (previous.has(r.key) ? 0 : 2) + (r.isMain ? 0 : 1)
+    (r.kind === 'approval' ? 0 : r.kind === 'tool' ? 4 : 8) +
+    (previous.has(r.key) ? 0 : 2) +
+    (r.isMain ? 0 : 1)
   const order = [...new Map(requests.map((r) => [r.key, r])).values()].sort(
     (a, b) => rank(a) - rank(b) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
   )
 
-  const softBoxes = heads.map((head) => {
+  const headBoxes: HeadObstacle[] = heads.map((head) => {
     const x = Math.round(originX + head.x * view.scale)
     const y = Math.round(originY + head.y * view.scale)
     return {
@@ -386,18 +473,47 @@ export function layoutBubbles(
       x,
       y,
       w: Math.round(originX + (head.x + head.w) * view.scale) - x,
-      h: Math.round(originY + (head.y + head.h) * view.scale) - y
+      h: Math.round(originY + (head.y + head.h) * view.scale) - y,
+      ...(head.cue && { cue: true as const }),
+      ...(head.moving && { moving: true as const })
     }
   })
+  // Walkers (only listed when they show a cue) are never soft obstacles: real bubble placement
+  // is exactly what it was without them.
+  const softBoxes = headBoxes.filter((head) => head.moving !== true)
+  // Approval cues, still or walking, and the waiting clusters' highlights are hard obstacles
+  // for chat bubbles (US-004 AC3, T3).
+  const toDevice = (area: Box): Box => {
+    const x = Math.round(originX + area.x * view.scale)
+    const y = Math.round(originY + area.y * view.scale)
+    return {
+      x,
+      y,
+      w: Math.round(originX + (area.x + area.w) * view.scale) - x,
+      h: Math.round(originY + (area.y + area.h) * view.scale) - y
+    }
+  }
+  const chatHard: Box[] = [
+    ...headBoxes.filter((head) => head.cue === true),
+    ...keepOut.map(toDevice)
+  ]
+  // Chat symbols are pixel sprites at the world's integer scale with a 2 world px margin.
+  const iconScale = Math.max(1, Math.round(view.scale))
+  const iconPad = 2 * iconScale
 
   const placed: Bubble[] = []
   for (const request of order) {
-    const text =
-      request.kind === 'approval'
+    const icon = request.kind === 'chat' ? CHAT_SPRITES[request.text] : undefined
+    // Only the CHAT_SYMBOLS sprites can be drawn in a chat bubble; anything else is dropped.
+    if (request.kind === 'chat' && (!icon || !CHAT_SYMBOLS.includes(request.text))) continue
+    const text = icon
+      ? request.text
+      : request.kind === 'approval'
         ? approvalBubbleText(request.text, approvalMaxText, measure)
         : truncateToWidth(request.text, maxText, measure)
     if (!text) continue
-    const w = Math.ceil(measure(text)) + 2 * padX
+    const w = icon ? icon.w * iconScale + 2 * iconPad : Math.ceil(measure(text)) + 2 * padX
+    const h = icon ? icon.h * iconScale + 2 * iconPad : textHeight
     const offset = POSE_OFFSET[request.pose] ?? { x: 0, y: 0 }
     const tipX = Math.round(originX + (request.x + offset.x + CHARACTER_WIDTH / 2) * view.scale)
     const lift = Number.isFinite(request.lift) ? Math.max(0, request.lift!) : 0
@@ -416,15 +532,19 @@ export function layoutBubbles(
         })
       }
     }
-    const blockers = [...obstacles, ...placed]
+    const blockers =
+      request.kind === 'chat' ? [...obstacles, ...placed, ...chatHard] : [...obstacles, ...placed]
     const others = softBoxes.filter((head) => head.key !== request.key)
     const free = (box: Box): boolean => blockers.every((b) => !overlaps(box, b, gap))
     const headCover = (box: Box): number =>
       others.reduce((sum, head) => sum + overlapArea(box, head), 0)
     const before = previous.get(request.key)
-    // The previous spot first (no hopping), then the candidates in order.
-    const tryOrder = candidates.map((_, i) => i)
-    if (before !== undefined && candidates[before]) tryOrder.unshift(before)
+    // The previous spot first (no hopping), then the candidates in order. A chat bubble has its
+    // default slot only (decorative: never lifted on a leader, never shifted sideways).
+    const tryOrder = request.kind === 'chat' ? [0] : candidates.map((_, i) => i)
+    if (request.kind !== 'chat' && before !== undefined && candidates[before]) {
+      tryOrder.unshift(before)
+    }
     let slot = -1
     let best = Infinity
     for (const i of tryOrder) {
@@ -437,6 +557,7 @@ export function layoutBubbles(
       }
     }
     if (slot < 0) {
+      // Tool and chat bubbles with no free spot are dropped; approvals always show.
       if (request.kind !== 'approval') continue
       let bestHard = Infinity
       candidates.forEach((box, i) => {
@@ -457,8 +578,9 @@ export function layoutBubbles(
       kind: request.kind,
       text,
       ...box,
-      textX: box.x + padX,
-      textY: box.y + box.h / 2,
+      ...(icon
+        ? { textX: box.x + iconPad, textY: box.y + iconPad, iconScale }
+        : { textX: box.x + padX, textY: box.y + box.h / 2 }),
       tipX,
       tipY,
       tailX: clamp(tipX, box.x + tail + 1, box.x + box.w - tail - 1),
@@ -466,10 +588,9 @@ export function layoutBubbles(
       slot
     })
   }
-  // Draw order: approval bubbles last (on top if one had to overlap), else by key.
+  // Draw order: chat first, approval bubbles last (on top if one had to overlap), else by key.
+  const layer = (kind: BubbleKind): number => (kind === 'approval' ? 2 : kind === 'tool' ? 1 : 0)
   return placed.sort(
-    (a, b) =>
-      (a.kind === 'approval' ? 1 : 0) - (b.kind === 'approval' ? 1 : 0) ||
-      (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
+    (a, b) => layer(a.kind) - layer(b.kind) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)
   )
 }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, protocol, screen, session } from 'electron'
+import { app, BrowserWindow, Menu, protocol, screen, session, systemPreferences } from 'electron'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -8,7 +8,7 @@ import {
   type ServerStatus,
   type TokenRegenReason
 } from '../shared/types'
-import { appMenuTemplate, MENU_IDS } from './appMenu'
+import { appMenuTemplate, isAppMenuKey, MENU_IDS } from './appMenu'
 import { APP_INDEX_URL, APP_SCHEME, createAppProtocolHandler } from './appProtocol'
 import { alreadyRunningMessage, resolveLogsDir, resolvePort, resolveUserDataDir } from './config'
 import { instrumentArg, instrumentationFor } from './demo/gate'
@@ -395,8 +395,22 @@ function displayInfoFor(rect: Rect): DisplayInfo {
 }
 
 /**
+ * macOS Reduce motion (office-life US-007), read when a menu is built: the Ambient life item says
+ * it is paused. The renderer follows the setting live on its own (`prefers-reduced-motion`).
+ */
+function prefersReducedMotion(): boolean {
+  try {
+    return systemPreferences.getAnimationSettings().prefersReducedMotion
+  } catch {
+    return false
+  }
+}
+
+/**
  * Application menu (US-007): the default roles plus View › Compact Window (Cmd+Shift+C) and
- * Always on Top. The checkmarks follow the preferences, whoever changed them (tray, drawer).
+ * Always on Top, then the office toggles (office-life US-007: Ambient Life, Day/Night). The
+ * checkmarks follow the preferences, whoever changed them (tray, drawer). The Reduce motion
+ * label is read when the menu is built (at startup); the tray re-reads it on every rebuild.
  */
 function startAppMenu(prefs: PrefsStore): void {
   const current = prefs.get()
@@ -404,6 +418,10 @@ function startAppMenu(prefs: PrefsStore): void {
     appMenuTemplate({
       compact: current.compact,
       alwaysOnTop: current.alwaysOnTop,
+      ambientLife: current.ambientLife,
+      dayNight: current.dayNight,
+      sound: current.sound,
+      reducedMotion: prefersReducedMotion(),
       onToggle: (key) => prefs.set(key, !prefs.get()[key])
     })
   )
@@ -412,7 +430,7 @@ function startAppMenu(prefs: PrefsStore): void {
   appMenus.push(menu)
   Menu.setApplicationMenu(menu)
   prefs.onChange((next, changed) => {
-    if (changed !== 'compact' && changed !== 'alwaysOnTop') return
+    if (!isAppMenuKey(changed)) return
     const item = menu.getMenuItemById(MENU_IDS[changed])
     if (item) item.checked = next[changed]
   })
@@ -508,7 +526,8 @@ function startTray(options: {
     getState: options.getState,
     getPrefs: () => options.prefs.get(),
     isMuted: (id) => options.mutes.isMuted(id),
-    notificationsBlocked: () => options.notifications.blocked()
+    notificationsBlocked: () => options.notifications.blocked(),
+    reducedMotion: prefersReducedMotion
   })
   options.subscribeState(() => controller.update())
   options.prefs.onChange(() => controller.update())

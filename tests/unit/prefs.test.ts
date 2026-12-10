@@ -56,12 +56,15 @@ const fileOf = (dir: string): string => join(dir, PREFS_FILE_NAME)
 const modeOf = (path: string): number => lstatSync(path).mode & 0o777
 
 describe('parsePrefs', () => {
-  it('defaults: notifications on, everything else off, no bounds', () => {
+  it('defaults: notifications, ambient life and day/night on, everything else off, no bounds', () => {
     expect(DEFAULT_PREFS).toEqual({
       notifications: true,
       alwaysOnTop: false,
       compact: false,
-      hideTargets: false
+      hideTargets: false,
+      ambientLife: true,
+      dayNight: true,
+      sound: false
     })
     expect(parsePrefs(undefined)).toEqual({ prefs: { ...DEFAULT_PREFS }, dropped: [] })
   })
@@ -116,8 +119,17 @@ describe('parsePrefs', () => {
     }
   })
 
-  it('isUiPrefKey / uiPrefsOf expose the four booleans only', () => {
-    expect(['notifications', 'alwaysOnTop', 'compact', 'hideTargets'].every(isUiPrefKey)).toBe(true)
+  it('isUiPrefKey / uiPrefsOf expose the seven booleans only', () => {
+    const keys = [
+      'notifications',
+      'alwaysOnTop',
+      'compact',
+      'hideTargets',
+      'ambientLife',
+      'dayNight',
+      'sound'
+    ]
+    expect(keys.every(isUiPrefKey)).toBe(true)
     for (const key of ['bounds', 'normalBounds', '__proto__', 'toString', '', 1, null]) {
       expect(isUiPrefKey(key)).toBe(false)
     }
@@ -191,7 +203,15 @@ describe('createPrefsStore', () => {
     ])
     store.set('compact', true)
     expect(Object.keys(JSON.parse(readFileSync(fileOf(dir), 'utf8'))).sort()).toEqual(
-      ['alwaysOnTop', 'compact', 'hideTargets', 'notifications'].sort()
+      [
+        'alwaysOnTop',
+        'compact',
+        'hideTargets',
+        'notifications',
+        'ambientLife',
+        'dayNight',
+        'sound'
+      ].sort()
     )
   })
 
@@ -563,6 +583,106 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
       const logger = fakeLogger()
       expect(createPrefsStore({ dir, logger }).get().hideTargets).toBe(value)
       expect(logger.lines).toEqual([])
+    }
+  })
+})
+
+describe('office-life US-007: ambientLife / dayNight / sound', () => {
+  it('a missing file → ambience and day/night on, sound off, no warning', () => {
+    const logger = fakeLogger()
+    const prefs = createPrefsStore({ dir: tempDir(), logger }).get()
+    expect(prefs).toMatchObject({ ambientLife: true, dayNight: true, sound: false })
+    expect(prefs.hideTargets).toBe(false)
+    expect(logger.lines).toEqual([])
+  })
+
+  it('stored values are used as is and survive a reload', () => {
+    const dir = tempDir()
+    const store = createPrefsStore({ dir })
+    store.set('ambientLife', false)
+    store.set('dayNight', false)
+    store.set('sound', true)
+    expect(createPrefsStore({ dir }).get()).toMatchObject({
+      ambientLife: false,
+      dayNight: false,
+      sound: true
+    })
+    expect(store.get().hideTargets).toBe(false)
+  })
+
+  for (const [name, value] of [
+    ['"false"', 'false'],
+    ['0', 0],
+    ['1', 1],
+    ['null', null],
+    ['{}', {}],
+    ['[]', []]
+  ] as const) {
+    it(`an invalid value (${name}) → that key's default, one warning naming the keys, others kept`, () => {
+      const dir = tempDir()
+      const text = JSON.stringify({
+        compact: true,
+        ambientLife: value,
+        dayNight: value,
+        sound: value
+      })
+      writeFileSync(fileOf(dir), text, { mode: 0o600 })
+      const logger = fakeLogger()
+      const prefs = createPrefsStore({ dir, logger }).get()
+      expect(prefs).toEqual({ ...DEFAULT_PREFS, compact: true })
+      // hideTargets is unaffected (not present → false; no fail-closed for these keys).
+      expect(prefs.hideTargets).toBe(false)
+      expect(logger.lines).toEqual([
+        'warn preferences: dropped unknown or invalid keys {"dropped":["ambientLife","dayNight","sound"]}'
+      ])
+      // Not a refusal: nothing is rewritten at load.
+      expect(readFileSync(fileOf(dir), 'utf8')).toBe(text)
+    })
+  }
+
+  it('an invalid value never logs the value itself', () => {
+    const dir = tempDir()
+    writeFileSync(fileOf(dir), JSON.stringify({ sound: 'SECRET-VALUE' }), { mode: 0o600 })
+    const logger = fakeLogger()
+    expect(createPrefsStore({ dir, logger }).get().sound).toBe(false)
+    expect(logger.lines.join('\n')).not.toContain('SECRET-VALUE')
+  })
+
+  it('a refused file → these keys at their defaults; Hide targets still on (unchanged)', () => {
+    const dir = tempDir()
+    writeFileSync(fileOf(dir), '{not json', { mode: 0o600 })
+    const logger = fakeLogger()
+    const prefs = createPrefsStore({ dir, logger }).get()
+    expect(prefs).toEqual({ ...DEFAULT_PREFS, hideTargets: true })
+    expect(REFUSED_PREFS).toMatchObject({ ambientLife: true, dayNight: true, sound: false })
+    expect(logger.lines).toHaveLength(1)
+  })
+
+  it('an invalid new key next to an invalid hideTargets: both handled, hideTargets fails closed', () => {
+    const dir = tempDir()
+    writeFileSync(fileOf(dir), JSON.stringify({ hideTargets: 'no', sound: 'yes' }), {
+      mode: 0o600
+    })
+    const logger = fakeLogger()
+    const prefs = createPrefsStore({ dir, logger }).get()
+    expect(prefs).toEqual({ ...DEFAULT_PREFS, hideTargets: true })
+    expect(logger.lines).toEqual([
+      'warn preferences: dropped unknown or invalid keys {"dropped":["hideTargets","sound"]}',
+      'warn preferences: hideTargets invalid; Hide targets on'
+    ])
+  })
+
+  it('valid new keys do not change hideTargets', () => {
+    const dir = tempDir()
+    writeFileSync(fileOf(dir), JSON.stringify({ ambientLife: false, sound: true }))
+    expect(createPrefsStore({ dir }).get().hideTargets).toBe(false)
+  })
+
+  it('set validates the new keys as booleans', () => {
+    const store = createPrefsStore({ dir: tempDir() })
+    for (const key of ['ambientLife', 'dayNight', 'sound'] as const) {
+      expect(() => store.set(key, 'yes' as unknown as boolean)).toThrow(TypeError)
+      expect(() => store.set(key, undefined)).toThrow(TypeError)
     }
   })
 })

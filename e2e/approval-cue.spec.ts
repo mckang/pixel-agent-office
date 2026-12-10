@@ -427,29 +427,26 @@ test('AC4: idle CPU within budget with 20 seated characters + 1 waiting @perf', 
   // Settle-down after the burst of events and the walk-in (JIT, GC, sprite caches): measured
   // windows right after setup read several % higher than the steady state.
   await sleep(6_000)
-  // rAF callbacks and blits onto the world canvas, counted in the page (demo.spec AC2).
+  // rAF callbacks counted in the page (demo.spec AC2); frames with the world renderer's own draw
+  // counter (scene-probe getter), not drawImage calls: since office-life US-001 a partial redraw
+  // uploads one rect per drawImage, or none when no pixel changed (demo-qa.spec).
   await window.evaluate(() => {
-    const g = globalThis as unknown as Window & { __cue: { raf: number; draws: number } }
-    g.__cue = { raf: 0, draws: 0 }
+    const g = globalThis as unknown as Window & { __cue: { raf: number } }
+    g.__cue = { raf: 0 }
     const raf = g.requestAnimationFrame.bind(g)
     g.requestAnimationFrame = (cb: FrameRequestCallback): number =>
       raf((t: number) => {
         g.__cue.raf++
         cb(t)
       })
-    const original = CanvasRenderingContext2D.prototype.drawImage
-    CanvasRenderingContext2D.prototype.drawImage = function (
-      this: CanvasRenderingContext2D,
-      ...args: unknown[]
-    ) {
-      if (this.canvas?.dataset?.['testid'] === 'office-canvas') g.__cue.draws++
-      return (original as (...a: unknown[]) => void).apply(this, args)
-    } as typeof original
   })
   const perfRead = (): Promise<{ ticks: number; draws: number; at: number }> =>
     window.evaluate(() => {
-      const c = (globalThis as unknown as { __cue: { raf: number; draws: number } }).__cue
-      return { ticks: c.raf, draws: c.draws, at: performance.now() }
+      const c = (globalThis as unknown as { __cue: { raf: number } }).__cue
+      const world = document.querySelector('[data-testid="office-canvas"]') as unknown as {
+        pixelOfficeDrawStats: { draws: number }
+      }
+      return { ticks: c.raf, draws: world.pixelOfficeDrawStats.draws, at: performance.now() }
     })
   const results: Record<string, unknown> = {}
   for (const focus of ['focused', 'unfocused'] as const) {

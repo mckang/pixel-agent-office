@@ -138,7 +138,11 @@ const onWindow = (code: string): string => `(() => { const w = ${WIN}; ${code}; 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms))
 
 // Instruments the page: wall time of every rAF callback (the loop's whole tick), whether it drew
-// (a blit onto the visible world canvas), the epoch time of every draw, and LoAF entries.
+// (the world renderer's draw counter moved), the epoch time of every draw, and LoAF entries.
+// QA office-life US-001: draws were counted as drawImage calls on the office canvas; with partial
+// redraws a frame uploads one rect per call, or none when no pixel changed, so a frame drawn on
+// time with nothing visible to upload looked like a late draw (unfocused latency 300–700 ms).
+// The renderer's own counter (scene-probe getter) counts each drawn frame once.
 const INSTRUMENT = `(() => {
   const w = window
   if (w.__qa) return true
@@ -150,20 +154,16 @@ const INSTRUMENT = `(() => {
     const list = (main && main.activities) || []
     qa.states.push({ at: performance.timeOrigin + performance.now(), tool: list.length ? list[list.length - 1].tool : null })
   })
+  const canvas = document.querySelector('[data-testid="office-canvas"]')
   const raf = w.requestAnimationFrame.bind(w)
   w.requestAnimationFrame = (cb) => raf((t) => {
-    const before = qa.drawsAt.length
+    const before = canvas.pixelOfficeDrawStats.draws
     const begin = performance.now()
     cb(t)
-    qa.ticks.push({ at: begin, ms: performance.now() - begin, drew: qa.drawsAt.length > before })
+    const drew = canvas.pixelOfficeDrawStats.draws > before
+    if (drew) qa.drawsAt.push(performance.timeOrigin + performance.now())
+    qa.ticks.push({ at: begin, ms: performance.now() - begin, drew })
   })
-  const original = CanvasRenderingContext2D.prototype.drawImage
-  CanvasRenderingContext2D.prototype.drawImage = function (...args) {
-    if (this.canvas && this.canvas.dataset && this.canvas.dataset.testid === 'office-canvas') {
-      qa.drawsAt.push(performance.timeOrigin + performance.now())
-    }
-    return original.apply(this, args)
-  }
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries()) qa.loaf.push({ at: e.startTime, ms: e.duration })
@@ -351,11 +351,12 @@ test('QA AC2/AC3/hidden: demo with real focus, real blur and real hide — indep
   expect(blurred.drawsPerSecond).toBeLessThanOrEqual(15.5)
   expect(blurred.drawsPerSecond).toBeGreaterThan(5)
   const unfocusedTicks = (await qaState(app)).ticks
+  // The last ~3 s only: at 8 fps (office-life US-001) 40 ticks would reach back before the blur.
   const gaps = unfocusedTicks
-    .slice(-40)
+    .slice(-25)
     .map((t, i, all) => (i === 0 ? Infinity : t.at - all[i - 1]!.at))
     .slice(1)
-  // No two loop callbacks closer than the 15 fps cadence (small timer jitter allowed).
+  // No two loop callbacks closer than the unfocused cadence (small timer jitter allowed).
   expect(Math.min(...gaps)).toBeGreaterThan(60)
 
   await focusOffice(app)
@@ -531,7 +532,7 @@ test('QA AC2/m8: idle characters — loop sleeps, CPU stays low, a snapshot duri
     expect(l.total).toBeLessThanOrEqual(1_000)
   }
 
-  // Really unfocused: still prompt (≤ one 15 fps frame plus delivery).
+  // Really unfocused: still prompt (≤ one unfocused frame plus delivery).
   await blurOffice(app)
   const blurredLatency = await sleepingLatency(app, token, 6, async () => {
     await focusOffice(app)
@@ -540,8 +541,8 @@ test('QA AC2/m8: idle characters — loop sleeps, CPU stays low, a snapshot duri
   console.log('[QA US-006] unfocused latency (ms):', JSON.stringify(blurredLatency))
   results['latencyUnfocused'] = blurredLatency
   for (const l of blurredLatency) {
-    // At most one 15 fps frame (66.7 ms) plus timer slack.
-    expect(l.drawn).toBeLessThanOrEqual(100)
+    // At most one unfocused frame (8 fps since office-life US-001: 125 ms) plus timer slack.
+    expect(l.drawn).toBeLessThanOrEqual(160)
     expect(l.total).toBeLessThanOrEqual(1_000)
   }
   console.log('[QA US-006] results:', JSON.stringify(results))

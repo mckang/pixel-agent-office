@@ -1,7 +1,22 @@
 // office-renderer US-001 AC2: the room is drawn in code (pixel maps + palette), deterministically.
 import { describe, expect, it } from 'vitest'
-import { DOOR, TILE, WORLD_HEIGHT, WORLD_WIDTH } from '../../src/renderer/engine/layout'
-import { blit, createBuffer, hexToRgb, paintRoom, shade } from '../../src/renderer/engine/room'
+import {
+  DOOR,
+  LOUNGE_COOLER,
+  LOUNGE_COUNTER,
+  LOUNGE_SOFA,
+  TILE,
+  WORLD_HEIGHT,
+  WORLD_WIDTH
+} from '../../src/renderer/engine/layout'
+import {
+  blit,
+  createBuffer,
+  hexToRgb,
+  loungeSpriteAt,
+  paintRoom,
+  shade
+} from '../../src/renderer/engine/room'
 import * as sprites from '../../src/renderer/engine/sprites'
 
 function pixel(data: Uint8ClampedArray, x: number, y: number): number[] {
@@ -91,5 +106,41 @@ describe('pixel buffer helpers', () => {
     buffer.data.set([200, 100, 50, 255])
     shade(buffer, 0, 0, 1, 1, 0.5)
     expect(Array.from(buffer.data)).toEqual([100, 50, 25, 255])
+  })
+})
+
+describe('lounge corner (office-life US-002 AC1)', () => {
+  const room = paintRoom()
+
+  it('paints the coffee counter, water cooler and sofa on their tiles, standing on the floor', () => {
+    for (const [item, image] of [
+      [LOUNGE_COUNTER, sprites.COFFEE_COUNTER],
+      [LOUNGE_COOLER, sprites.WATER_COOLER],
+      [LOUNGE_SOFA, sprites.SOFA]
+    ] as const) {
+      expect(image.w).toBe(item.w * TILE)
+      const at = loungeSpriteAt(item, image)
+      expect(at.y + image.h).toBe((item.y + 1) * TILE)
+      // Inside the room, above the bottom wall; never higher than one tile above its own.
+      expect(at.y).toBeGreaterThanOrEqual((item.y - 1) * TILE)
+      let opaque = 0
+      for (let y = 0; y < image.h; y++) {
+        for (let x = 0; x < image.w; x++) {
+          const key = image.rows[y][x]
+          if (key === '.') continue
+          opaque++
+          expect(pixel(room.data, at.x + x, at.y + y).slice(0, 3)).toEqual(
+            hexToRgb(sprites.PALETTE[key])
+          )
+        }
+      }
+      expect(opaque).toBeGreaterThan(image.w * image.h * 0.5)
+    }
+  })
+
+  it('SOFA_BACK is the backrest rows of SOFA only', () => {
+    sprites.SOFA_BACK.rows.forEach((row, y) =>
+      expect(row).toBe(y < sprites.SOFA_BACK_ROW ? '.'.repeat(row.length) : sprites.SOFA.rows[y])
+    )
   })
 })

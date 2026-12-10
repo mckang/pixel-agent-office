@@ -67,3 +67,20 @@ export function toRow(event: IngestEvent, id: number): DebugLogRow {
 export function prependRow(rows: DebugLogRow[], row: DebugLogRow): DebugLogRow[] {
   return [row, ...rows.slice(0, DEBUG_LOG_MAX_ROWS - 1)]
 }
+
+/**
+ * Puts `added` (oldest first) before `rows`, newest first, keeping at most DEBUG_LOG_MAX_ROWS.
+ * Rows received while the window was hidden are added in one update on show (office-life US-001).
+ */
+export function prependRows(rows: DebugLogRow[], added: readonly DebugLogRow[]): DebugLogRow[] {
+  if (added.length === 0) return rows
+  const newest = added.slice(-DEBUG_LOG_MAX_ROWS).reverse()
+  return [...newest, ...rows.slice(0, DEBUG_LOG_MAX_ROWS - newest.length)]
+}
+
+/** Appends a row held while hidden, keeping only the newest DEBUG_LOG_MAX_ROWS. */
+export function holdRow(held: DebugLogRow[], row: DebugLogRow): DebugLogRow[] {
+  held.push(row)
+  if (held.length > DEBUG_LOG_MAX_ROWS) held.shift()
+  return held
+}

@@ -19,7 +19,10 @@ const PREFS: UiPrefs = {
   notifications: true,
   alwaysOnTop: false,
   compact: false,
-  hideTargets: false
+  hideTargets: false,
+  ambientLife: true,
+  dayNight: true,
+  sound: false
 }
 
 function clock(): TrayTimers & { now: () => number; advance: (ms: number) => void } {

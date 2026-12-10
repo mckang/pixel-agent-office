@@ -4,6 +4,8 @@
 // A file that exists but is refused turns Hide targets on for the run (fail closed, maintenance
 // US-004 / GL-SRE-4), as does a present but non-boolean `hideTargets` value in a valid file;
 // only a missing file means a first run with the plain defaults.
+// office-life US-007: `ambientLife` / `dayNight` (default on) and `sound` (default off) have no
+// fail-closed rule: a refused file or an invalid value gives their defaults (sound stays off).
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
@@ -48,7 +50,11 @@ export const DEFAULT_PREFS: Readonly<UiPrefs> = Object.freeze({
   notifications: true,
   alwaysOnTop: false,
   compact: false,
-  hideTargets: false
+  hideTargets: false,
+  // office-life US-007: ambience and day/night on, sound off (the quiet state).
+  ambientLife: true,
+  dayNight: true,
+  sound: false
 })
 
 const BOOLEAN_KEYS = new Set<string>(UI_PREF_KEYS)
@@ -103,7 +109,10 @@ export function uiPrefsOf(prefs: Prefs): UiPrefs {
     notifications: prefs.notifications,
     alwaysOnTop: prefs.alwaysOnTop,
     compact: prefs.compact,
-    hideTargets: prefs.hideTargets
+    hideTargets: prefs.hideTargets,
+    ambientLife: prefs.ambientLife,
+    dayNight: prefs.dayNight,
+    sound: prefs.sound
   }
 }
 

@@ -24,8 +24,24 @@ export interface PerfSnapshot {
   /** Loop state: 'stopped' | 'idle' | 'sleeping' | 'running'. */
   loop: string
   characters: number
+  /** What the world renderer's draws redrew (office-life US-001 AC1/AC5: partial redraws). */
+  redraw: RedrawStats
   /** `performance.now()` when the snapshot was taken. */
   at: number
+}
+
+/** Redrawn area of the world renderer's draws since the office view started. */
+export interface RedrawStats {
+  /** World renderer draws (one per drawn frame; a draw with nothing changed redraws 0 px). */
+  draws: number
+  /** Draws that recomposed and uploaded the whole frame (first, resize, threshold, safety net). */
+  fullDraws: number
+  /** Sum of every draw's redrawn px / frame px; differences between two reads give a window. */
+  ratioSum: number
+  /** Mean redrawn ratio over all draws (0 before the first draw). */
+  redrawnRatio: number
+  /** Mean redrawn ratio of the partial draws only: (ratioSum − fullDraws) / (draws − fullDraws). */
+  partialRatio: number
 }
 
 /** Dev/test-only perf hook (`window.pixelOffice.perf`); absent unless main's gate allows it. */
@@ -80,12 +96,34 @@ export interface PixelOfficeApi {
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
   readonly sceneProbe?: true
+  /**
+   * Local time (minutes since midnight) the day/night lighting starts at instead of the clock
+   * (office-life US-005; scene gate only, `PIXEL_OFFICE_LOCAL_TIME`); otherwise absent.
+   */
+  readonly localTime?: number
 }
 
-/** Boolean UI preferences the renderer may read and set (ADR-004 §4). */
-export const UI_PREF_KEYS = ['notifications', 'alwaysOnTop', 'compact', 'hideTargets'] as const
+/**
+ * Boolean UI preferences the renderer may read and set (ADR-004 §4). office-life US-007 (ADR-005
+ * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off).
+ */
+export const UI_PREF_KEYS = [
+  'notifications',
+  'alwaysOnTop',
+  'compact',
+  'hideTargets',
+  'ambientLife',
+  'dayNight',
+  'sound'
+] as const
 export type UiPrefKey = (typeof UI_PREF_KEYS)[number]
 export type UiPrefs = Record<UiPrefKey, boolean>
+
+/**
+ * Whether the Sound toggle is offered in the tray / app menu (office-life US-007). Hidden until
+ * the sound feature ships (US-008 flips this); the `sound` preference itself exists either way.
+ */
+export const SOUND_TOGGLE_VISIBLE = false
 
 /** `ui:select` push payload: main asks the renderer to select a session's lead character. */
 export interface SelectSessionRequest {

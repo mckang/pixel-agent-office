@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import type { OfficeState } from '../../shared/types'
+import type { OfficeState, RedrawStats } from '../../shared/types'
 import { browserLoopHost, createLoop } from '../engine/loop'
 import {
   bubbleRequests,
   bubbleSignature,
+  chatKeepOut,
   headObstacles,
   withoutText,
   type Bubble,
@@ -15,26 +16,37 @@ import {
   domObstacle,
   drawBubbles,
   drawOverlay,
+  overlaySignature,
   type Label,
   type OverlayView
 } from '../engine/render/overlay'
-import type { SceneSummary } from '../engine/scene'
+import type { LayoutSummary, SceneSummary } from '../engine/scene'
+import { LOUNGE_SPOTS } from '../engine/layout'
+import { routineKind } from '../engine/routines'
 import { WorldRenderer } from '../engine/render/world'
+import { redrawRatios } from '../engine/render/damage'
 import {
   characterKey,
   createWorld,
   reconcile,
+  setAmbient,
+  setRoutineSpeed,
   setSessionAttention,
   step,
   timeUntilChange,
-  waitingClusters
+  waitingClusters,
+  worldParticles
 } from '../engine/sim'
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
+import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitTest } from '../engine/hit'
 import { attentionClock } from './clock'
+import { createAmbientSource } from './ambientSource'
 import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
+import { stateFeed } from './sharedStateFeed'
+import { createLightingClock } from './lightingClock'
 import { outlinedKeys, selection } from './selection'
 
 /**
@@ -43,7 +55,7 @@ import { outlinedKeys, selection } from './selection'
  * nameplates, the "+N" marker and speech bubbles (US-005). Each `OfficeState` snapshot is reconciled into the character
  * world (sessions seated at desk clusters, each character acting out its current tool or raising
  * its hand for an approval; US-004: walking in and out of the door and to the rack /
- * bookshelf). Runs the render loop: stopped while hidden, 15 fps while unfocused, every step
+ * bookshelf). Runs the render loop: stopped while hidden, 8 fps while unfocused, every step
  * while anyone walks, asleep until the next sprite frame change while nothing moves.
  * `data-scale` / `data-loop` / `data-characters` (incl. characters still walking out) /
  * `data-overflow` on the world canvas expose the current state for E2E.
@@ -65,6 +77,15 @@ import { outlinedKeys, selection } from './selection'
  * the detail panel.
  * glanceability US-008: bubbles avoid the heads (and `!` markers) of characters standing still
  * when they can; `hideTargets` (preference) shows the tool name only in bubbles.
+ * office-life US-007: the ambient settings (preferences + `prefers-reduced-motion`, both live)
+ * are stored on the world with `setAmbient`. US-003: ambient life gates the idle routines (off →
+ * breaks in progress end and characters walk back).
+ * office-life US-005: day/night lighting from the local time (`Date`), re-read on every world
+ * draw and by a wall-clock timer at the next lighting change (≤ 60 s apart, so a clock jump during
+ * a long sleep is caught within a minute); only a change of the lit level redraws (full frame).
+ * Day/night off → always day.
+ * office-life US-006: typing sparks (sim, gated by ambient life) and the monitor glow of PCs
+ * that are on (renderer, follows the lighting) are drawn with the world.
  */
 export function OfficeView({
   obstacleRef,
@@ -101,7 +122,10 @@ export function OfficeView({
     let bubbles: Bubble[] = []
     let bubbleSlots: ReadonlyMap<string, number> = new Map()
     let bubbleSig = ''
+    /** Content of the overlay last drawn ('' after a clear: always redrawn). */
+    let overlaySig = ''
     let heads: HeadObstacle[] = []
+    let keepOut: Box[] = []
     const measured = new Map<string, number>()
     let drawnVersion = -1
     let drawnLabels = -1
@@ -116,6 +140,38 @@ export function OfficeView({
     const wallNow = (): number => attentionClock.now()
     let outlined = outlinedKeys(selection.get())
     let targetsSig = ''
+    /** E2E / demo only (scene gate): fixed local minutes for the lighting; null = the clock. */
+    let localTimeOverride: number | null =
+      window.pixelOffice.sceneProbe === true && typeof window.pixelOffice.localTime === 'number'
+        ? minuteOfDay(window.pixelOffice.localTime)
+        : null
+
+    const localMinutes = (): number => localTimeOverride ?? localMinutesOf(new Date())
+
+    /**
+     * Day/night lighting at the current local time (day when day/night is off) handed to the
+     * renderer; true when what is drawn changed (the renderer then redraws the whole frame).
+     * Its timer wakes at the next lighting change (at most 60 s ahead) and redraws only when the
+     * drawn lighting changed: at most one redraw per minute, no loop ticks otherwise (US-005
+     * AC5). While hidden it only re-arms; showing the window draws, and every draw re-reads the
+     * clock. A lighting throw → constant day for the run, one log, timer still re-armed
+     * (OL-SRE-1).
+     */
+    const lighting = createLightingClock({
+      dayNight: () => scene.ambient.dayNight,
+      localMinutes,
+      apply: (light) => {
+        if (!renderer.setLighting(light)) return false
+        worldStale = true
+        return true
+      },
+      visible: () => document.visibilityState === 'visible',
+      redraw: () => loop.markDirty(),
+      setTimer: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimer: (id) => window.clearTimeout(id)
+    })
+    const syncLighting = lighting.sync
+    const scheduleLighting = lighting.schedule
 
     /**
      * Re-derives the attention cues (quiet sessions, approval waits and their age) at `now`;
@@ -144,11 +200,19 @@ export function OfficeView({
       }
       let requests: BubbleRequest[] | undefined
       const bubbleOptions = { hideTargets: hideTargetsRef.current }
+      // The clock may have jumped (sleep / wake, time zone) since the last check (AC4).
+      syncLighting()
       if (worldStale || drawnVersion !== scene.version) {
         // Characters that walked out of the door are removed by the simulation step.
         const count = String(scene.characters.size)
         if (world.dataset['characters'] !== count) world.dataset['characters'] = count
-        renderer.draw(worldCtx, scene.characters.values(), waitingClusters(scene), outlined)
+        renderer.draw(
+          worldCtx,
+          scene.characters.values(),
+          waitingClusters(scene),
+          outlined,
+          worldParticles(scene)
+        )
         drawnVersion = scene.version
         worldStale = false
         syncPanelSide()
@@ -156,7 +220,8 @@ export function OfficeView({
         // (not on every sprite frame), so idle sleeping is unaffected.
         requests = bubbleRequests(scene.characters.values(), bubbleOptions)
         heads = headObstacles(scene.characters.values())
-        const sig = bubbleSignature(requests, heads)
+        keepOut = chatKeepOut(waitingClusters(scene))
+        const sig = bubbleSignature(requests, heads, keepOut)
         if (sig !== bubbleSig) {
           bubbleSig = sig
           overlayStale = true
@@ -168,15 +233,31 @@ export function OfficeView({
         overlayStale = true
       }
       if (overlayStale && view) {
-        labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
         if (!requests) {
           requests = bubbleRequests(scene.characters.values(), bubbleOptions)
           heads = headObstacles(scene.characters.values())
-          bubbleSig = bubbleSignature(requests, heads)
+          keepOut = chatKeepOut(waitingClusters(scene))
+          bubbleSig = bubbleSignature(requests, heads, keepOut)
         }
-        const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
-        bubbles = drawBubbles(overlayCtx, requests, obstacles, view, bubbleSlots, measured, heads)
-        bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
+        // Skip the text redraw when its content is unchanged (office-life US-001: snapshots
+        // and cue refreshes mark the overlay stale without changing what it shows).
+        const sig = `${overlaySignature(scene.nameplates, scene.overflow)}\u0003${bubbleSig}`
+        if (sig !== overlaySig) {
+          overlaySig = sig
+          labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
+          const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
+          bubbles = drawBubbles(
+            overlayCtx,
+            requests,
+            obstacles,
+            view,
+            bubbleSlots,
+            measured,
+            heads,
+            keepOut
+          )
+          bubbleSlots = new Map(bubbles.map((b) => [b.key, b.slot]))
+        }
         overlayStale = false
         drawnLabels = scene.labelsVersion
       }
@@ -218,6 +299,7 @@ export function OfficeView({
       overlay.width = Math.round(clientWidth * dpr)
       overlay.height = Math.round(clientHeight * dpr)
       overlayCtx.clearRect(0, 0, overlay.width, overlay.height)
+      overlaySig = ''
       measured.clear()
       view = {
         scale: fit.scale,
@@ -234,6 +316,8 @@ export function OfficeView({
       uiObstacles = box ? [box] : []
       worldStale = true
       overlayStale = true
+      // The canvas may have been resized (which clears it): recompose and upload everything.
+      renderer.fullRedraw()
       loop.markDirty()
     }
 
@@ -267,6 +351,20 @@ export function OfficeView({
       overlayStale = true
       loop.markDirty()
     }
+
+    // Ambient settings (office-life US-007): stored on the world for the ambient features.
+    const ambient = createAmbientSource(
+      { api: window.pixelOffice, matchMedia: (query) => window.matchMedia(query) },
+      (state) => {
+        // Life turned off ends breaks in progress (US-003): step soon so they walk back. A
+        // day/night toggle redraws the whole frame in the new lighting (US-005).
+        if (setAmbient(scene, state.settings)) {
+          syncLighting()
+          loop.markDirty()
+        }
+      }
+    )
+    setAmbient(scene, ambient.current().settings)
 
     const unsubscribeSelection = selection.subscribe(() => {
       syncPanelSide()
@@ -316,15 +414,40 @@ export function OfficeView({
             anim: c.anim,
             raisedHand: c.raisedHand,
             screenOn: c.screenOn,
-            attention: c.attention
+            attention: c.attention,
+            routine: routineKind(c.routine)
           })),
           labels: labels.map((label) => ({ ...label })),
           // Boxes and kinds only: bubble text (tool names / targets) is never exposed here.
           bubbles: bubbles.map(withoutText),
           overflow: scene.overflow,
           view: view && { ...view },
-          clockOffsetMs: attentionClock.offset()
+          clockOffsetMs: attentionClock.offset(),
+          ambient: {
+            ...scene.ambient,
+            reducedMotion: ambient.current().reducedMotion,
+            prefsKnown: ambient.current().prefsKnown
+          },
+          lighting: {
+            phase: renderer.lighting().phase,
+            level: renderer.lighting().level,
+            localTimeOverride
+          },
+          effects: renderer.effectCounts()
         })
+      })
+      // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005
+      // E2E: each phase, clock jumps); null → the real clock again.
+      Object.defineProperty(world, 'pixelOfficeSetLocalTime', {
+        configurable: true,
+        value: (minutes: unknown): void => {
+          if (minutes === null) localTimeOverride = null
+          else if (typeof minutes === 'number' && Number.isFinite(minutes)) {
+            localTimeOverride = minuteOfDay(minutes)
+          } else return
+          if (syncLighting()) loop.markDirty()
+          scheduleLighting()
+        }
       })
       // Shifts the clock the attention cues use (quiet after 15 min) without waiting for it.
       Object.defineProperty(world, 'pixelOfficeSetClockOffset', {
@@ -337,6 +460,33 @@ export function OfficeView({
           loop.markDirty()
         }
       })
+      // Idle routine timers (rest delay, linger, cooldown) run this many times faster (office-life
+      // US-003 E2E: breaks without waiting 20 s). Walking keeps its normal speed.
+      Object.defineProperty(world, 'pixelOfficeSetRoutineSpeed', {
+        configurable: true,
+        value: (speed: unknown): void => {
+          if (typeof speed !== 'number') return
+          loop.catchUp()
+          if (setRoutineSpeed(scene, speed)) loop.markDirty()
+        }
+      })
+      // What the world renderer's draws redrew (office-life US-001: partial redraws).
+      Object.defineProperty(world, 'pixelOfficeDrawStats', {
+        configurable: true,
+        get: () => renderer.drawStats()
+      })
+      // Static room layout facts (office-life US-002): the lounge spots routines walk to.
+      Object.defineProperty(world, 'pixelOfficeLayout', {
+        configurable: true,
+        get: (): LayoutSummary => ({
+          lounge: LOUNGE_SPOTS.map((s) => ({
+            use: s.use,
+            x: s.tile.x,
+            y: s.tile.y,
+            facing: s.facing
+          }))
+        })
+      })
       // Makes the next frame's draw throw once (maintenance US-002 AC2 E2E).
       Object.defineProperty(world, 'pixelOfficeFailNextDraw', {
         configurable: true,
@@ -348,6 +498,10 @@ export function OfficeView({
       })
     }
 
+    const redrawStats = (): RedrawStats => {
+      const { draws, fullDraws, ratioSum } = renderer.drawStats()
+      return { draws, fullDraws, ratioSum, ...redrawRatios({ draws, fullDraws, ratioSum }) }
+    }
     // Frame stats for E2E/perf checks (demo gate only; `perf` is absent otherwise).
     window.pixelOffice.perf?.attach(() => {
       const stats = loop.frameStats()
@@ -359,22 +513,15 @@ export function OfficeView({
         ...loop.counters(),
         loop: loop.state(),
         characters: scene.characters.size,
+        redraw: redrawStats(),
         at: performance.now()
       }
     })
 
-    let pushed = false
-    const unsubscribeState = window.pixelOffice.onState((state) => {
-      pushed = true
-      applyState(state)
-    })
-    // A pushed snapshot is newer than whatever this request returns.
-    window.pixelOffice
-      .getState()
-      .then((state) => {
-        if (!pushed) applyState(state)
-      })
-      .catch((error: unknown) => console.error('[pixel-office] getState failed', error))
+    // While the window is hidden the feed only keeps the latest snapshot (no reconcile, no React
+    // updates; office-life US-001 AC4); on show it is applied once: `applyState` catches the loop
+    // up first (a no-op after the hidden stop: no walker jump) and marks a full redraw.
+    const unsubscribeState = stateFeed().subscribe(applyState)
 
     const syncVisibility = (): void => loop.setVisible(document.visibilityState === 'visible')
     const syncFocus = (): void => loop.setFocused(document.hasFocus())
@@ -397,15 +544,19 @@ export function OfficeView({
     window.addEventListener('focus', syncFocus)
     window.addEventListener('blur', syncFocus)
     watchDpr()
+    syncLighting()
+    scheduleLighting()
     layout()
     syncVisibility()
     syncFocus()
     loop.start()
 
     return () => {
+      lighting.stop()
       refreshBubblesRef.current = undefined
       window.pixelOffice.perf?.attach(undefined)
       unsubscribeState()
+      ambient.dispose()
       unsubscribeSelection()
       container.removeEventListener('click', onClick)
       loop.stop()

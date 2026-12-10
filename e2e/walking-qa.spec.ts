@@ -48,8 +48,10 @@ import {
   readToken,
   socketPathOf,
   waitSettled,
-  type LaunchedApp
+  type LaunchedApp,
+  NO_BREAKS
 } from './helpers'
+import { applyGlow, glowTolerance } from './glowReference'
 
 const EVIDENCE_DIR = join(projectRoot, '.10x', 'evidence', 'office-renderer')
 const SPEED_PX_PER_MS = (WALK_SPEED_TILES * TILE) / 1000
@@ -68,7 +70,8 @@ const canvas = (window: Page): Locator => window.getByTestId('office-canvas')
 
 async function start(env?: Record<string, string>): Promise<Page> {
   errors.length = 0
-  launched = await launchApp(env ? { env } : {})
+  // Idle characters stay seated (no US-003 breaks): this spec asserts seats and stillness.
+  launched = await launchApp({ ...(env ? { env } : {}), prefs: NO_BREAKS })
   const window = await launched.app.firstWindow()
   window.on('pageerror', (error) => errors.push(String(error)))
   window.on('console', (message) => {
@@ -451,6 +454,8 @@ function reference(summary: SceneSummary, frame: number, markerFrame = 0): Pixel
       }
     }
   }
+  // office-life US-006: the glow of each PC that is on, under the screens and characters.
+  applyGlow(out, summary)
   const litNorth = new Set<string>()
   for (const c of summary.characters) {
     const [kind, index] = c.seat.split(':')
@@ -496,12 +501,10 @@ function mismatches(pixels: number[], refs: PixelBuffer[]): string[] {
   const bad: string[] = []
   for (let i = 0; i < WORLD_WIDTH * WORLD_HEIGHT; i++) {
     const o = i * 4
-    const ok = refs.some(
-      (r) =>
-        r.data[o] === pixels[o] &&
-        r.data[o + 1] === pixels[o + 1] &&
-        r.data[o + 2] === pixels[o + 2]
-    )
+    const ok = refs.some((r) => {
+      const t = glowTolerance(r, i)
+      return [0, 1, 2].every((k) => Math.abs(r.data[o + k] - pixels[o + k]) <= t)
+    })
     if (!ok) bad.push(`${i % WORLD_WIDTH},${Math.floor(i / WORLD_WIDTH)}`)
   }
   return bad

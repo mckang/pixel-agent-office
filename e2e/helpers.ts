@@ -1,7 +1,7 @@
 // Shared E2E launch helpers: every launched app gets its own temp userData dir and a free port,
 // so tests never touch the real profile or the default port 47821.
 import { execFile } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -17,6 +17,7 @@ import {
   REAL_SETTINGS_GUARD_ENV,
   SETTINGS_PATH_ENV
 } from '../src/main/hooks/installer'
+import type { UiPrefs } from '../src/shared/types'
 
 export const projectRoot = resolve(import.meta.dirname, '..')
 
@@ -75,6 +76,9 @@ export function appEnv(userDataDir: string, port: number): Record<string, string
     if (value !== undefined && !DROPPED_ENV.has(key)) env[key] = value
   }
   env['PIXEL_OFFICE_SCENE_PROBE'] = '1'
+  // Day/night lighting pinned to noon (office-life US-005) so pixel checks don't depend on the
+  // time of day; a spec (or the caller's environment) may set another time.
+  env['PIXEL_OFFICE_LOCAL_TIME'] ??= '720'
   env['PIXEL_OFFICE_USER_DATA'] = userDataDir
   env['PIXEL_OFFICE_PORT'] = String(port)
   env[SETTINGS_PATH_ENV] = settingsPathOf(userDataDir)
@@ -82,6 +86,21 @@ export function appEnv(userDataDir: string, port: number): Record<string, string
   assertNotRealSettings(env[SETTINGS_PATH_ENV], env)
   return env
 }
+
+/**
+ * Writes `<userData>/preferences.json` (mode 0600, as the app writes it) before a launch; keys
+ * left out keep their defaults.
+ */
+export function writePrefs(userDataDir: string, prefs: Partial<UiPrefs>): void {
+  writeFileSync(join(userDataDir, 'preferences.json'), JSON.stringify(prefs), { mode: 0o600 })
+}
+
+/**
+ * Preferences for specs that keep idle (resting) characters on screen and assert where they are
+ * or that nothing moves: Ambient life off, so they never get up for a break (office-life US-003;
+ * breaks start 15–25 s after an agent goes idle). Breaks are covered by office-life-routines.
+ */
+export const NO_BREAKS: Partial<UiPrefs> = { ambientLife: false }
 
 export interface LaunchedApp {
   app: ElectronApplication
@@ -93,9 +112,16 @@ export interface LaunchedApp {
 
 /** Launches the built app (package.json `main`) isolated in a fresh userData dir on a free port. */
 export async function launchApp(
-  options: { userDataDir?: string; port?: number; env?: Record<string, string> } = {}
+  options: {
+    userDataDir?: string
+    port?: number
+    env?: Record<string, string>
+    /** Written to preferences.json before the launch (see `writePrefs`). */
+    prefs?: Partial<UiPrefs>
+  } = {}
 ): Promise<LaunchedApp> {
   const userDataDir = options.userDataDir ?? makeUserDataDir()
+  if (options.prefs) writePrefs(userDataDir, options.prefs)
   const port = options.port ?? (await freePort())
   const app = await electron.launch({
     args: [projectRoot],

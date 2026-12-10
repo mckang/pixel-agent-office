@@ -28,7 +28,18 @@ const FIXED_LABELS = [
   'Compact window',
   'Hide targets',
   '---',
+  // office-life US-007: the Office section (Sound hidden until US-008).
+  'Office',
+  'Ambient life',
+  'Day/night',
+  '---',
   QUIT
+]
+/** office-life US-007 preference defaults, part of every prefs object. */
+const OFFICE_PREFS = { ambientLife: true, dayNight: true, sound: false }
+const OFFICE_ITEMS = [
+  { label: 'Ambient life', enabled: true, checked: true },
+  { label: 'Day/night', enabled: true, checked: true }
 ]
 
 const apps: LaunchedApp[] = []
@@ -145,7 +156,8 @@ test('AC1/AC2/AC5: template icon, count title, attention icon, waiting list firs
     { label: 'Notifications', enabled: true, checked: true },
     { label: 'Always on top', enabled: true, checked: false },
     { label: 'Compact window', enabled: true, checked: false },
-    { label: 'Hide targets', enabled: true, checked: false }
+    { label: 'Hide targets', enabled: true, checked: false },
+    ...OFFICE_ITEMS
   ])
 
   await send(port, token, ev('UserPromptSubmit', 'busy-one'))
@@ -306,7 +318,8 @@ test('toggles persist preferences (0600), push to the renderer, apply always-on-
     notifications: true,
     alwaysOnTop: false,
     compact: false,
-    hideTargets: false
+    hideTargets: false,
+    ...OFFICE_PREFS
   })
 
   expect(await clickTray(app, 'Notifications')).toBe(true)
@@ -317,7 +330,8 @@ test('toggles persist preferences (0600), push to the renderer, apply always-on-
       { label: 'Notifications', enabled: true, checked: false },
       { label: 'Always on top', enabled: true, checked: true },
       { label: 'Compact window', enabled: true, checked: false },
-      { label: 'Hide targets', enabled: true, checked: false }
+      { label: 'Hide targets', enabled: true, checked: false },
+      ...OFFICE_ITEMS
     ])
   expect((await windowInfo(app)).alwaysOnTop).toBe(true)
 
@@ -327,15 +341,28 @@ test('toggles persist preferences (0600), push to the renderer, apply always-on-
     notifications: false,
     alwaysOnTop: true,
     compact: false,
-    hideTargets: false
+    hideTargets: false,
+    ...OFFICE_PREFS
   })
   await expect
     .poll(() =>
       window.evaluate(() => (window as unknown as { __prefsPushes: unknown[] }).__prefsPushes)
     )
     .toEqual([
-      { notifications: false, alwaysOnTop: false, compact: false, hideTargets: false },
-      { notifications: false, alwaysOnTop: true, compact: false, hideTargets: false }
+      {
+        notifications: false,
+        alwaysOnTop: false,
+        compact: false,
+        hideTargets: false,
+        ...OFFICE_PREFS
+      },
+      {
+        notifications: false,
+        alwaysOnTop: true,
+        compact: false,
+        hideTargets: false,
+        ...OFFICE_PREFS
+      }
     ])
 
   // The renderer can set a preference too; the tray follows.
@@ -361,7 +388,8 @@ test('toggles persist preferences (0600), push to the renderer, apply always-on-
       { label: 'Notifications', enabled: true, checked: false },
       { label: 'Always on top', enabled: true, checked: true },
       { label: 'Compact window', enabled: true, checked: false },
-      { label: 'Hide targets', enabled: true, checked: true }
+      { label: 'Hide targets', enabled: true, checked: true },
+      ...OFFICE_ITEMS
     ])
   expect((await windowInfo(again.launched.app)).alwaysOnTop).toBe(true)
 })
@@ -396,13 +424,14 @@ test('prefs / mute IPC validate their arguments', async () => {
     badKey: 'rejected',
     protoKey: 'rejected',
     badValue: 'rejected',
-    good: 'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false}',
+    good: 'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false}',
     muteEmpty: 'rejected',
     muteLong: 'rejected',
     muteBadFlag: 'rejected',
     mute: 'ok:true',
     unmute: 'ok:false',
-    after: 'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false}'
+    after:
+      'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false}'
   })
 })
 

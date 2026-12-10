@@ -418,17 +418,22 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
   expect(result.b.labels[0].text).toBe('scene-1')
   expect(result.b.overflow).toBe(0)
   // US-005 added `bubbles` (boxes and kinds only, never the bubble text); glanceability US-002
-  // the attention clock offset (E2E only).
+  // the attention clock offset (E2E only); office-life US-007 the ambient settings (booleans),
+  // US-005 the lighting phase / level (enum and numbers), US-006 the effect counts (numbers).
   expect(result.keys).toEqual([
+    'ambient',
     'bubbles',
     'characters',
     'clockOffsetMs',
+    'effects',
     'labels',
+    'lighting',
     'overflow',
     'view'
   ])
   // US-003 added the per-character action fields (action names, never tool names or targets);
-  // US-004 the walking state and facing; glanceability US-002 the attention cue.
+  // US-004 the walking state and facing; glanceability US-002 the attention cue; office-life
+  // US-003 the idle routine kind (an enum).
   expect(result.charKeys).toEqual(
     [
       'action',
@@ -441,6 +446,7 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
       'palette',
       'pose',
       'raisedHand',
+      'routine',
       'screenOn',
       'seat',
       'sessionId',

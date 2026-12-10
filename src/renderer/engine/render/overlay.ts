@@ -13,6 +13,7 @@ import {
 import { DOOR, TILE, WORLD_WIDTH } from '../layout'
 import { HIGHLIGHT } from '../palette'
 import type { Nameplate } from '../sim'
+import { CHAT_SPRITES, PALETTE, TRANSPARENT, type Sprite } from '../sprites'
 import { ELLIPSIS, sanitizeLabel, truncateToWidth } from '../text'
 
 export interface OverlayView {
@@ -206,6 +207,20 @@ export type OverlayContext = Pick<
     canvas: { width: number; height: number }
   }
 
+/**
+ * What `drawOverlay` draws for these nameplates and "+N" at a fixed view: equal signatures draw
+ * equal labels (office-life US-001: unchanged overlays are not redrawn).
+ */
+export function overlaySignature(nameplates: readonly Nameplate[], overflow: number): string {
+  const plates = nameplates
+    .map(
+      (p) =>
+        `${p.sessionId}\u0000${p.text}\u0000${p.x},${p.y}\u0000${p.quiet === true ? 1 : 0}\u0000${p.wait ?? ''}`
+    )
+    .join('\u0001')
+  return `${plates}\u0002${overflowText(overflow)}`
+}
+
 const COLOURS = {
   nameplate: { box: 'rgba(20, 16, 28, 0.82)', text: '#f0ecf8', edge: '#5b6ee1' },
   overflow: { box: 'rgba(118, 66, 138, 0.92)', text: '#ffffff', edge: '#cbd2ea' }
@@ -252,12 +267,16 @@ export function drawOverlay(
 
 const BUBBLE_COLOURS = {
   tool: { box: '#f4f1ea', text: '#1c1826', edge: '#3a3450' },
-  approval: { box: '#fbd34d', text: '#2a1a00', edge: '#a85a00' }
+  approval: { box: '#fbd34d', text: '#2a1a00', edge: '#a85a00' },
+  // Chat symbols (office-life US-004): a softer, smaller-looking bubble than real ones; the
+  // symbol itself is a pixel sprite in its own palette colours (`text` unused).
+  chat: { box: '#e4eef8', text: '#3a3450', edge: '#7c8aa8' }
 } as const
 
 /**
  * Lays out and draws the speech bubbles over what `drawOverlay` drew (call it after, with the
- * labels it returned as obstacles; `heads`: soft obstacles, see `layoutBubbles`). `measured` caches text widths for the current font (clear
+ * labels it returned as obstacles; `heads`: soft obstacles, `keepOut`: areas chat bubbles never
+ * enter, see `layoutBubbles`). `measured` caches text widths for the current font (clear
  * it when the view changes); `previous` holds the slots drawn last time (see `layoutBubbles`).
  */
 export function drawBubbles(
@@ -267,7 +286,8 @@ export function drawBubbles(
   view: OverlayView,
   previous?: ReadonlyMap<string, number>,
   measured: Map<string, number> = new Map(),
-  heads: readonly HeadObstacle[] = []
+  heads: readonly HeadObstacle[] = [],
+  keepOut: readonly Box[] = []
 ): Bubble[] {
   if (requests.length === 0) return []
   const size = bubbleFontSize(view)
@@ -284,7 +304,7 @@ export function drawBubbles(
     }
     return width
   }
-  const bubbles = layoutBubbles(requests, obstacles, view, measure, previous, heads)
+  const bubbles = layoutBubbles(requests, obstacles, view, measure, previous, heads, keepOut)
   const edge = Math.max(1, Math.round(view.dpr))
   for (const b of bubbles) {
     const colours = BUBBLE_COLOURS[b.kind]
@@ -309,8 +329,32 @@ export function drawBubbles(
         if (half > 0) ctx.fillRect(b.tailX - half, bottom - edge + row, 2 * half, 1)
       }
     }
-    ctx.fillStyle = colours.text
-    ctx.fillText(b.text, b.textX, b.textY)
+    const icon = b.kind === 'chat' ? CHAT_SPRITES[b.text] : undefined
+    if (icon) {
+      drawIcon(ctx, icon, b.textX, b.textY, b.iconScale ?? 1)
+    } else if (b.kind !== 'chat') {
+      ctx.fillStyle = colours.text
+      ctx.fillText(b.text, b.textX, b.textY)
+    }
   }
   return bubbles
+}
+
+/**
+ * A chat symbol sprite (US-004 T2) as solid `scale` × `scale` device-px blocks, one fillRect per
+ * run of equal colour in a row: nearest-neighbour by construction, crisp at every scale / DPR.
+ */
+function drawIcon(ctx: OverlayContext, icon: Sprite, x: number, y: number, scale: number): void {
+  icon.rows.forEach((row, ry) => {
+    let start = 0
+    for (let rx = 1; rx <= row.length; rx++) {
+      if (rx < row.length && row[rx] === row[start]) continue
+      const key = row[start]
+      if (key !== TRANSPARENT) {
+        ctx.fillStyle = PALETTE[key]
+        ctx.fillRect(x + start * scale, y + ry * scale, (rx - start) * scale, scale)
+      }
+      start = rx
+    }
+  })
 }

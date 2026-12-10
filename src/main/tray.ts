@@ -11,7 +11,12 @@ import {
   sessionOrder,
   type Attention
 } from '../shared/attention'
-import type { OfficeState, UiPrefKey, UiPrefs } from '../shared/types'
+import {
+  SOUND_TOGGLE_VISIBLE,
+  type OfficeState,
+  type UiPrefKey,
+  type UiPrefs
+} from '../shared/types'
 import { LIMITS, sanitizeDisplay } from './ingest/schema'
 import type { TrayIconVariant } from './trayIcon'
 
@@ -23,6 +28,11 @@ export const TRAY_LABELS = {
   hideTargets: 'Hide targets',
   mute: 'Mute notifications',
   notificationsBlocked: 'Notifications blocked by macOS',
+  office: 'Office',
+  ambientLife: 'Ambient life',
+  ambientLifeReducedMotion: 'Ambient life (paused: Reduce motion)',
+  dayNight: 'Day/night',
+  sound: 'Sound',
   quit: 'Quit Pixel Office'
 } as const
 
@@ -66,6 +76,22 @@ const TOGGLES: ReadonlyArray<readonly [UiPrefKey, string]> = [
   ['hideTargets', TRAY_LABELS.hideTargets]
 ]
 
+/**
+ * The "Office" section toggles (office-life US-007), Sound only while `soundVisible`. With macOS
+ * Reduce motion on, the Ambient life label says it is paused; the item still toggles the pref.
+ */
+export function officeToggles(
+  reducedMotion: boolean,
+  soundVisible = SOUND_TOGGLE_VISIBLE
+): Array<readonly [UiPrefKey, string]> {
+  const toggles: Array<readonly [UiPrefKey, string]> = [
+    ['ambientLife', reducedMotion ? TRAY_LABELS.ambientLifeReducedMotion : TRAY_LABELS.ambientLife],
+    ['dayNight', TRAY_LABELS.dayNight]
+  ]
+  if (soundVisible) toggles.push(['sound', TRAY_LABELS.sound])
+  return toggles
+}
+
 /** The project as shown in the menu (re-sanitized; `session` when empty). */
 export function projectLabel(project: string | undefined): string {
   return sanitizeDisplay(typeof project === 'string' ? project : '', LIMITS.project) || 'session'
@@ -79,14 +105,16 @@ export function waitingLabel(project: string | undefined, waitAgeMs: number | un
 /**
  * The menu bar title, icon and menu for `attention` (from `attentionOf`) and `prefs`.
  * `notificationsBlocked` adds a disabled `Notifications blocked by macOS` line above the
- * Notifications toggle (maintenance US-004).
+ * Notifications toggle (maintenance US-004). `reducedMotion` (macOS Reduce motion at build time)
+ * marks Ambient life as paused (office-life US-007).
  */
 export function trayModel(
   attention: Attention,
   prefs: UiPrefs,
   sessions: OfficeState['sessions'],
   isMuted: (sessionId: string) => boolean = () => false,
-  notificationsBlocked = false
+  notificationsBlocked = false,
+  reducedMotion = false
 ): TrayModel {
   const waiting = sessionOrder(attention).filter((id) => attention.sessions[id]!.waitingApproval)
   const items: TrayItem[] = []
@@ -137,6 +165,17 @@ export function trayModel(
     })
   }
   items.push({ type: 'separator' })
+  items.push({ type: 'item', label: TRAY_LABELS.office, enabled: false })
+  for (const [key, label] of officeToggles(reducedMotion)) {
+    items.push({
+      type: 'item',
+      label,
+      enabled: true,
+      checked: prefs[key],
+      action: { type: 'toggle', key }
+    })
+  }
+  items.push({ type: 'separator' })
   items.push({ type: 'item', label: TRAY_LABELS.quit, enabled: true, action: { type: 'quit' } })
   const count = attention.totals.waiting
   return { title: count > 0 ? String(count) : '', icon: count > 0 ? 'attention' : 'normal', items }
@@ -170,6 +209,8 @@ export interface TrayControllerOptions {
   isMuted?: (sessionId: string) => boolean
   /** Notifications blocked or failing (maintenance US-004); never when omitted. */
   notificationsBlocked?: () => boolean
+  /** macOS Reduce motion, read at every evaluation (office-life US-007); never when omitted. */
+  reducedMotion?: () => boolean
   now?: () => number
   timers?: TrayTimers
   throttleMs?: number
@@ -200,6 +241,7 @@ export function createTrayController({
   getPrefs,
   isMuted,
   notificationsBlocked = () => false,
+  reducedMotion = () => false,
   now = Date.now,
   timers = defaultTimers,
   throttleMs = TRAY_THROTTLE_MS,
@@ -224,7 +266,8 @@ export function createTrayController({
       getPrefs(),
       state.sessions ?? {},
       isMuted,
-      notificationsBlocked()
+      notificationsBlocked(),
+      reducedMotion()
     )
     const key = JSON.stringify(model)
     if (key !== lastKey) {

@@ -6,6 +6,9 @@ import {
   CLUSTERS,
   COLS,
   DOOR,
+  LOUNGE_COOLER,
+  LOUNGE_COUNTER,
+  LOUNGE_SOFA,
   PLANTS,
   RACK,
   ROWS,
@@ -13,12 +16,14 @@ import {
   TOP_WALL_ROWS,
   WORLD_HEIGHT,
   WORLD_WIDTH,
-  isWall
+  isWall,
+  type Rect
 } from './layout'
 import {
   CHAIR_DOWN,
   CHAIR_UP,
   CLOCK,
+  COFFEE_COUNTER,
   KEYBOARD,
   MUG,
   PALETTE,
@@ -26,7 +31,9 @@ import {
   PC_BACK,
   PC_FRONT_OFF,
   PLANT,
+  SOFA,
   SURFACE,
+  WATER_COOLER,
   WINDOW,
   bookshelf,
   floorTile,
@@ -271,6 +278,24 @@ function paintPlants(buffer: PixelBuffer): void {
   }
 }
 
+/** World px top-left of a lounge sprite standing on the bottom of its furniture's tiles. */
+export function loungeSpriteAt(item: Rect, image: Sprite): { x: number; y: number } {
+  return { x: item.x * TILE, y: (item.y + item.h) * TILE - image.h }
+}
+
+/** Lounge corner (office-life US-002): coffee counter, water cooler and sofa, with soft shadows. */
+function paintLounge(buffer: PixelBuffer): void {
+  for (const [item, image] of [
+    [LOUNGE_COUNTER, COFFEE_COUNTER],
+    [LOUNGE_COOLER, WATER_COOLER],
+    [LOUNGE_SOFA, SOFA]
+  ] as const) {
+    const at = loungeSpriteAt(item, image)
+    shade(buffer, at.x + 2, at.y + image.h - 2, image.w, 2, 0.75)
+    blit(buffer, image, at.x, at.y)
+  }
+}
+
 /**
  * Only the floor tiles (walls left transparent), 480 × 272: where `paintRoom()` still equals
  * this, the pixel is bare floor (glanceability US-001 tints those around a waiting cluster).
@@ -291,5 +316,6 @@ export function paintRoom(): PixelBuffer {
   paintBookshelfAndRack(buffer)
   paintClusters(buffer)
   paintPlants(buffer)
+  paintLounge(buffer)
   return buffer
 }

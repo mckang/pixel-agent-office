@@ -4,8 +4,19 @@
 // behind them: a monitor back in front of a character at a north chair, and a chair backrest in
 // front of a character at a south chair. US-003: the PC of a seat whose character runs a tool is
 // switched on (a lit screen for south seats, a lit monitor back for north seats).
-import { CLUSTERS, TILE } from './layout'
-import { CHAIR_UP_BACK, PC_BACK, PC_BACK_ON, PC_FRONT_ON, type Sprite } from './sprites'
+// office-life US-002: the sofa's backrest is drawn again over a character on the sofa.
+import { CLUSTERS, LOUNGE_SOFA, TILE, type LoungeSpot } from './layout'
+import { loungeSpriteAt } from './room'
+import {
+  CHAIR_UP_BACK,
+  PC_BACK,
+  PC_BACK_ON,
+  PC_FRONT_ON,
+  SOFA,
+  SOFA_BACK,
+  type Sprite
+} from './sprites'
+import type { AmbientSettings } from './ambient'
 import type { Bubble } from './bubbles'
 import type { Label, OverlayView } from './render/overlay'
 import type { Character } from './sim'
@@ -18,7 +29,7 @@ export interface Prop {
   sortY: number
 }
 
-/** Same positions as room.ts paintClusters. */
+/** Same positions as room.ts paintClusters (and paintLounge for the sofa back). */
 function buildForegroundProps(): Prop[] {
   const props: Prop[] = []
   for (const cluster of CLUSTERS) {
@@ -41,6 +52,10 @@ function buildForegroundProps(): Prop[] {
       }
     }
   }
+  // Last, so the indexes of the monitor backs above stay put. Covers anyone on the sofa's tiles
+  // (standing: sort key tile + 15, the same as this; seated: less).
+  const sofa = loungeSpriteAt(LOUNGE_SOFA, SOFA)
+  props.push({ sprite: SOFA_BACK, x: sofa.x, y: sofa.y, sortY: LOUNGE_SOFA.y * TILE + 15 })
   return props
 }
 
@@ -143,11 +158,16 @@ export interface SceneSummary {
     screenOn: boolean
     /** Attention cue of the character's session (`quiet` = drawn dimmed), or null. */
     attention: string | null
+    /**
+     * Idle routine (office-life US-003): `none` (no break), or the break's kind while walking
+     * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`, `chat` (US-004)).
+     */
+    routine: string
   }[]
   labels: Label[]
   /**
-   * Speech bubbles drawn (US-005): box, tail and kind (`tool` / `approval`) per character key.
-   * Never the text — tool names and targets stay out of the summary.
+   * Speech bubbles drawn (US-005): box, tail and kind (`tool` / `approval` / `chat` (office-life
+   * US-004)) per character key. Never the text — tool names and targets stay out of the summary.
    */
   bubbles: Omit<Bubble, 'text'>[]
   overflow: number
@@ -155,4 +175,25 @@ export interface SceneSummary {
   view: OverlayView | undefined
   /** ms added to the clock the attention cues are computed with (E2E time offset; 0 normally). */
   clockOffsetMs: number
+  /**
+   * Effective ambient settings stored on the world (office-life US-007), plus whether the OS
+   * asks for reduced motion and whether the preferences have arrived yet.
+   */
+  ambient: AmbientSettings & { reducedMotion: boolean; prefsKnown: boolean }
+  /**
+   * Day/night lighting last drawn (office-life US-005): `dawn` / `day` / `dusk` / `night` and the
+   * darkness level 0–31, plus the local time override in minutes (E2E / demo only; null = clock).
+   */
+  lighting: { phase: string; level: number; localTimeOverride: number | null }
+  /**
+   * Effects in the last world draw (office-life US-006): typing sparks and monitor glows drawn
+   * (counts only).
+   */
+  effects: { particles: number; glows: number }
+}
+
+/** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */
+export interface LayoutSummary {
+  /** Lounge spots in LOUNGE_SPOTS order (office-life US-002), tile coordinates. */
+  lounge: { use: LoungeSpot['use']; x: number; y: number; facing: LoungeSpot['facing'] }[]
 }

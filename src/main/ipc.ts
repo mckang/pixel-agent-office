@@ -6,13 +6,14 @@ import {
   type OfficeState,
   type ServerStatus
 } from '../shared/types'
-import { EVENT_BUFFER_SIZE, RingBuffer } from './eventBuffer'
+import { EVENT_BUFFER_SIZE } from './eventBuffer'
 import type { IngestCounters } from './counters'
 import type { EventBus } from './eventBus'
 import type { HooksService } from './hooks/service'
 import type { Logger } from './logger'
 import type { MuteStore } from './mutes'
 import { isUiPrefKey, uiPrefsOf, type PrefsStore } from './prefs'
+import { createPushGate, type PushGate } from './pushGate'
 import { isAllowedNavigation } from './security'
 import { toSnapshot } from './state/snapshot'
 import type { StateStore } from './state/store'
@@ -45,7 +46,8 @@ export interface IpcPushes {
  * Registers `pixel:get-status`, `pixel:get-state`, `pixel:get-ingest-stats`, the `pixel:hooks-*`
  * and the `pixel:prefs-*` / `pixel:session-mute` handlers, forwards bus status changes as
  * `pixel:status`, bus events as `pixel:event`, state changes as `pixel:state` and preference
- * changes as `pixel:prefs`. Must be called before any window is created.
+ * changes as `pixel:prefs`. `pixel:state` / `pixel:event` are held while a window is hidden or
+ * minimised (ADR-006). Must be called before any window is created.
  */
 export function registerIpc({
   bus,
@@ -58,8 +60,6 @@ export function registerIpc({
   prefs,
   mutes
 }: IpcOptions): IpcPushes {
-  forwardEvents(bus, appUrl)
-
   /** Invoke handler that only answers the app's own page. */
   function handleTrusted(channel: string, handler: (...args: unknown[]) => Promise<unknown>): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
@@ -106,17 +106,16 @@ export function registerIpc({
     if (isUiPrefKey(changed)) sendToApp(IPC_CHANNELS.prefs, uiPrefsOf(current))
   })
 
+  const gate = createPushGate<OfficeState, IngestEvent>({
+    bufferSize: EVENT_BUFFER_SIZE,
+    snapshot: () => snapshotOf(state.getState()),
+    onGap: (dropped) => logger.info('hidden window missed more events than buffered', { dropped })
+  })
+  trackWindows(gate, appUrl)
+  bus.on('event', (event) => gate.event(event))
   // The store already coalesces changes (one notification per STATE_PUSH_INTERVAL_MS, latest
   // state), so each notification is pushed as is. A page that loads later asks `getState`.
-  const pushState = (current: OfficeState): void => {
-    let snapshot: OfficeState | undefined
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (isTrustedContents(win.webContents, appUrl())) {
-        snapshot ??= snapshotOf(current)
-        win.webContents.send(IPC_CHANNELS.state, snapshot)
-      }
-    }
-  }
+  const pushState = (current: OfficeState): void => gate.state(() => snapshotOf(current))
   state.subscribe(pushState)
   // A mute change (panel, tray, SessionEnd) is not a state change: push the flag at once.
   mutes.onChange(() => pushState(state.getState()))
@@ -135,36 +134,35 @@ export function registerIpc({
 }
 
 /**
- * Sends every bus event (a validated IngestEvent, stamped with `receivedAt` by the server) to
- * trusted windows. The last
- * EVENT_BUFFER_SIZE events are kept; a window gets them replayed when its page has finished
- * loading and only receives live events after that. Main handles events and webContents
- * notifications on one thread, so each event reaches a given page exactly once: either in the
- * replay (received before `did-finish-load`) or live (received after it).
+ * Feeds each app window into the push gate. Every bus event is buffered (last EVENT_BUFFER_SIZE);
+ * a page gets the buffer replayed once it has finished loading and is visible, and only live
+ * events after that. Hidden (hide / close-to-tray) or minimised windows get no `state` / `event`
+ * pushes; on show / restore / focus they get the current snapshot, then the missed buffered
+ * events in order (ADR-006). Main handles events and window notifications on one thread, so each
+ * event reaches a given page at most once.
  */
-function forwardEvents(bus: EventBus, appUrl: () => string): void {
-  const recent = new RingBuffer<IngestEvent>(EVENT_BUFFER_SIZE)
-  const ready = new WeakSet<WebContents>()
-
-  bus.on('event', (event) => {
-    recent.push(event)
-    for (const win of BrowserWindow.getAllWindows()) {
-      const contents = win.webContents
-      if (ready.has(contents) && isTrustedContents(contents, appUrl())) {
-        contents.send(IPC_CHANNELS.event, event)
-      }
-    }
-  })
-
+function trackWindows(gate: PushGate<OfficeState, IngestEvent>, appUrl: () => string): void {
   app.on('browser-window-created', (_event, win) => {
     const contents = win.webContents
+    const handle = gate.add(
+      {
+        trusted: () => isTrustedContents(contents, appUrl()),
+        sendState: (snapshot) => contents.send(IPC_CHANNELS.state, snapshot),
+        sendEvent: (event) => contents.send(IPC_CHANNELS.event, event)
+      },
+      win.isVisible() && !win.isMinimized()
+    )
     // A new document (initial load or reload) gets the replay once loaded; until then no live sends.
-    contents.on('did-navigate', () => ready.delete(contents))
-    contents.on('did-finish-load', () => {
-      if (!isTrustedContents(contents, appUrl())) return
-      for (const event of recent.toArray()) contents.send(IPC_CHANNELS.event, event)
-      ready.add(contents)
-    })
+    contents.on('did-navigate', () => handle.navigated())
+    contents.on('did-finish-load', () => handle.loaded())
+    win.on('hide', () => handle.setVisible(false))
+    win.on('minimize', () => handle.setVisible(false))
+    // `show` on a minimised window, or `restore` of a hidden one, is not visible yet: the other
+    // event follows. A focused window is always on screen.
+    win.on('show', () => handle.setVisible(!win.isMinimized()))
+    win.on('restore', () => handle.setVisible(win.isVisible()))
+    win.on('focus', () => handle.setVisible(true))
+    win.once('closed', () => handle.dispose())
   })
 }
 

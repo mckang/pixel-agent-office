@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { IngestStats } from '../../shared/types'
-import { prependRow, toRow, type DebugLogRow } from './debugLogModel'
+import { holdRow, prependRow, prependRows, toRow, type DebugLogRow } from './debugLogModel'
 import { eventFeed } from './sharedFeed'
 import { INGEST_TRANSPORTS, transportStatsText } from './ingestStatsModel'
 
@@ -25,17 +25,39 @@ export function DebugLog({
   const [stats, setStats] = useState<{ stats: IngestStats; at: number } | undefined>(undefined)
 
   useEffect(() => {
+    // While the window is hidden rows are only held (no React update per event: the demo's
+    // event rate cost ~3–4 % renderer CPU hidden) and added in one update on show (office-life
+    // US-001 AC4).
+    let held: DebugLogRow[] = []
+    const visible = (): boolean => document.visibilityState === 'visible'
+    const flush = (): void => {
+      if (!visible() || held.length === 0) return
+      const added = held
+      held = []
+      setRows((current) => prependRows(current, added))
+    }
     // The shared feed replays what it has seen (main's replay included). A re-subscription
     // (StrictMode) starts from empty rows, so the replay is not added twice.
     const unsubscribe = eventFeed().subscribe(
       (event) => {
         const row = toRow(event, nextId.current++)
-        setRows((current) => prependRow(current, row))
+        if (!visible()) {
+          held = holdRow(held, row)
+        } else if (held.length > 0) {
+          // Shown, but before the visibilitychange listener ran: keep the order.
+          held = holdRow(held, row)
+          flush()
+        } else {
+          setRows((current) => prependRow(current, row))
+        }
       },
       { replay: true }
     )
+    document.addEventListener('visibilitychange', flush)
     return () => {
       unsubscribe()
+      document.removeEventListener('visibilitychange', flush)
+      held = []
       setRows([])
     }
   }, [])

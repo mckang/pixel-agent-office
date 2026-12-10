@@ -557,7 +557,15 @@ describe('snapshot muted flag', () => {
 
 describe('tray mute submenu', () => {
   const NOW = T0 + 5_000
-  const PREFS = { notifications: true, alwaysOnTop: false, compact: false, hideTargets: false }
+  const PREFS = {
+    notifications: true,
+    alwaysOnTop: false,
+    compact: false,
+    hideTargets: false,
+    ambientLife: true,
+    dayNight: true,
+    sound: false
+  }
   function stateWith(...ids: string[]): OfficeState {
     let state = initialState()
     for (const id of ids) {

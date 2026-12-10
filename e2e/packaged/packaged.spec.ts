@@ -147,6 +147,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'getPrefs',
     'getState',
     'getStatus',
+    // appEnv pins the lighting to noon (PIXEL_OFFICE_LOCAL_TIME, scene gate; office-life US-005).
+    'localTime',
     'muteSession',
     'onEvent',
     'onPrefs',
@@ -302,7 +304,11 @@ test('menu bar icon in the packaged app: tray created, preferences written 0600,
     notifications: false,
     alwaysOnTop: false,
     compact: false,
-    hideTargets: false
+    hideTargets: false,
+    // office-life US-007: ambience and day/night on, sound off by default.
+    ambientLife: true,
+    dayNight: true,
+    sound: false
   })
   const file = join(app.userDataDir, 'preferences.json')
   expect(statSync(file).mode & 0o777).toBe(0o600)
