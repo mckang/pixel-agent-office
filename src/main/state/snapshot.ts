@@ -9,6 +9,8 @@ import type {
   ApprovalScope,
   OfficeState,
   SessionState,
+  TenxBoard,
+  TenxProject,
   ToolRef
 } from '../../shared/types'
 
@@ -63,15 +65,45 @@ function sessionSnapshot(session: SessionState, muted: boolean): SessionState {
   return out
 }
 
+function tenxProjectSnapshot(project: TenxProject): TenxProject {
+  const out: TenxProject = {
+    key: project.key,
+    project: project.project,
+    status: project.status,
+    epic: project.epic,
+    phase: project.phase,
+    phaseLabel: project.phaseLabel,
+    story: project.story
+  }
+  if (project.paused) {
+    out.paused = {
+      epic: project.paused.epic,
+      phaseLabel: project.paused.phaseLabel,
+      story: project.paused.story
+    }
+  }
+  if (project.stories) {
+    out.stories = project.stories.map((row) => ({
+      id: row.id,
+      title: row.title,
+      status: row.status
+    }))
+  }
+  if (project.activeStory !== undefined) out.activeStory = project.activeStory
+  return out
+}
+
 /**
  * A plain-data copy of `state` holding only the fields of the shared types. `isMuted` marks
- * sessions whose notifications are muted (runtime mute store, glanceability US-004).
+ * sessions whose notifications are muted (runtime mute store, glanceability US-004); `tenx` is
+ * the 10x whiteboard model (tenx-board US-001), omitted when undefined.
  */
 export function toSnapshot(
   state: OfficeState,
-  isMuted: (sessionId: string) => boolean = () => false
+  isMuted: (sessionId: string) => boolean = () => false,
+  tenx?: TenxBoard
 ): OfficeState {
-  return {
+  const out: OfficeState = {
     sessions: Object.fromEntries(
       Object.keys(state.sessions).map((key) => [
         key,
@@ -80,4 +112,6 @@ export function toSnapshot(
     ),
     updatedAt: state.updatedAt
   }
+  if (tenx) out.tenx = { projects: tenx.projects.map(tenxProjectSnapshot) }
+  return out
 }

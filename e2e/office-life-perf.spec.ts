@@ -25,7 +25,13 @@
 //   off) reported for comparison. Twenty characters changing typing frames on every draw are
 //   more than 12 damage rects, so these draws are full redraws (US-001 rule, unchanged).
 //
+// - tenx-board US-001 AC7: the AC3 / AC5 sessions run in a temp 10x project (`.10x/state.json`),
+//   so the whiteboard row is on the wall (and main polls it) while they are measured.
+//
 // Runtime ≈ 5–6 min for all three tests (CPU windows: 60 s + 60 s + 30 s + 30 s).
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { PerfSnapshot, RedrawStats } from '../src/shared/types'
 import type { SceneSummary } from '../src/renderer/engine/scene'
@@ -67,10 +73,26 @@ test.beforeEach(() => {
   test.skip(screenLocked(), 'macOS screen is locked: real focus/hide/occlusion cannot be observed')
 })
 
+const tenxRoots: string[] = []
+
 test.afterEach(async () => {
   await app?.dispose()
   app = undefined
+  for (const dir of tenxRoots.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
+
+/** A temp project directory with a valid `.10x/state.json` (tenx-board US-001 AC7). */
+function tenxProject(): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tenx-perf-')))
+  tenxRoots.push(root)
+  const dir = join(root, 'perf-project')
+  mkdirSync(join(dir, '.10x'), { recursive: true })
+  writeFileSync(
+    join(dir, '.10x', 'state.json'),
+    JSON.stringify({ active_epic: 'tenx-board', phase: '4', active_story: 'US-001' })
+  )
+  return dir
+}
 
 const CANVAS = `document.querySelector('[data-testid="office-canvas"]')`
 
@@ -224,15 +246,20 @@ test('US-001 AC2/AC3/AC5 + US-003 AC8: unfocused idle office — no draws when n
   expect(e1.ticks - e0.ticks).toBe(0)
   expect(e1.redraw.draws - e0.redraw.draws).toBe(0)
 
-  // AC3: five resting agents (main + 4 subagents, seated, no tool).
-  expect((await postEvent(a.port, token, hookEvent('SessionStart'))).status).toBe(202)
+  // AC3: five resting agents (main + 4 subagents, seated, no tool), in a 10x project (tenx-board
+  // US-001 AC7: the whiteboard row is shown while measuring).
+  const cwd = tenxProject()
+  expect((await postEvent(a.port, token, hookEvent('SessionStart', { cwd }))).status).toBe(202)
   for (const id of ['a', 'b', 'c', 'd']) {
-    const body = hookEvent('SubagentStart', { agent_id: `sub-${id}`, agent_type: 'Explore' })
+    const body = hookEvent('SubagentStart', { cwd, agent_id: `sub-${id}`, agent_type: 'Explore' })
     expect((await postEvent(a.port, token, body)).status).toBe(202)
   }
   // The turn is over (session idle): resting in the US-003 sense, so they take breaks.
-  expect((await postEvent(a.port, token, hookEvent('Stop'))).status).toBe(202)
+  expect((await postEvent(a.port, token, hookEvent('Stop', { cwd }))).status).toBe(202)
   await expect.poll(async () => (await pageState(a)).characters, { timeout: 15_000 }).toBe(5)
+  await expect
+    .poll(async () => (await scene(a)).board?.rows.map((r) => r.phaseLabel), { timeout: 10_000 })
+    .toEqual(['P4 build'])
   expect((await scene(a)).ambient).toMatchObject({ life: true, prefsKnown: true })
   // US-003 AC8: measure while the resting agents take breaks (real routine timings).
   await expect
@@ -273,12 +300,14 @@ test('US-001 AC2/AC3/AC5 + US-003 AC8: unfocused idle office — no draws when n
 
   // AC5: main waits for an approval → the pulsing marker; only its region is redrawn.
   const edit = hookEvent('PreToolUse', {
+    cwd,
     tool_name: 'Edit',
     tool_use_id: 'edit-1',
     tool_input: {}
   })
   expect((await postEvent(a.port, token, edit)).status).toBe(202)
   const prompt = hookEvent('Notification', {
+    cwd,
     notification_type: 'permission_prompt',
     message: 'Claude needs your permission to use Edit'
   })

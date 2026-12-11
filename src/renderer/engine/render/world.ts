@@ -17,9 +17,12 @@
 // office-life US-006: a PC that is on gets a soft glow on its table (under the monitors and the
 // characters; stronger the darker it is), and typing sparks are drawn right after their
 // character. Both are light: drawn untinted. Both are damage items like everything else.
+// tenx-board US-001: the whiteboard with its phase chips (item `board`, lit like the wall) is
+// drawn first, over the blank board of the room and under everything else; its sprite only
+// changes with the row kinds, so an idle board is never redrawn.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
-import { WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
+import { WHITEBOARD_RECT, WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
 import {
   blit,
   createBuffer,
@@ -291,7 +294,8 @@ export class WorldRenderer {
     characters: Iterable<Character>,
     tinted: Iterable<number>,
     outlined: ReadonlySet<string>,
-    particles: readonly DrawnParticle[]
+    particles: readonly DrawnParticle[],
+    board: Sprite | undefined
   ): { items: Item[]; cues: number } {
     const items: Item[] = []
     const add = (
@@ -304,6 +308,7 @@ export class WorldRenderer {
     ): void => {
       items.push({ id, image, x, y, w: image.width, h: image.height, alpha, z })
     }
+    if (board) add('board', this.spriteImage(board), WHITEBOARD_RECT.x, WHITEBOARD_RECT.y)
     for (const cluster of tinted) {
       const layer = this.tint(cluster)
       if (layer) add(`t${cluster}`, layer.image, layer.x, layer.y)
@@ -401,7 +406,8 @@ export class WorldRenderer {
   /**
    * Composes the world buffer and blits it to `target` (sized world × scale). `tinted`: clusters
    * of sessions waiting for an approval; `outlined`: keys of the characters drawn with the
-   * selection outline; `particles`: the typing sparks (US-006). Only the rects whose items
+   * selection outline; `particles`: the typing sparks (US-006); `board`: the whiteboard sprite with
+   * its phase chips (tenx-board), none → the room's blank board. Only the rects whose items
    * changed since the last draw are recomposed and uploaded (office-life US-001); the whole frame
    * on the first draw, after `fullRedraw()`, on a target size change, when the damage is too
    * large and at least every `SAFETY_NET_MS`.
@@ -411,10 +417,11 @@ export class WorldRenderer {
     characters: Iterable<Character> = [],
     tinted: Iterable<number> = [],
     outlined: ReadonlySet<string> = NO_KEYS,
-    particles: readonly DrawnParticle[] = NO_PARTICLES
+    particles: readonly DrawnParticle[] = NO_PARTICLES,
+    board?: Sprite
   ): void {
     const now = this.now()
-    const { items, cues } = this.collect(characters, tinted, outlined, particles)
+    const { items, cues } = this.collect(characters, tinted, outlined, particles, board)
     const damage = this.pending
     this.pending = []
     this.items = diffItems(this.items, items, damage)

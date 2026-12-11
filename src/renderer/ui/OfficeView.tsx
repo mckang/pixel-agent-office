@@ -14,6 +14,7 @@ import {
 } from '../engine/bubbles'
 import {
   domObstacle,
+  drawBoardText,
   drawBubbles,
   drawOverlay,
   overlaySignature,
@@ -41,6 +42,17 @@ import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
 import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitTest } from '../engine/hit'
+import {
+  boardBox,
+  boardKindsSignature,
+  boardModel,
+  boardProbe,
+  boardSprite,
+  createBoardGuard,
+  type BoardModel
+} from '../engine/board'
+import { logAmbientDisabled } from '../engine/ambientFailure'
+import type { Sprite } from '../engine/sprites'
 import { attentionClock } from './clock'
 import { createAmbientSource } from './ambientSource'
 import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
@@ -86,6 +98,10 @@ import { outlinedKeys, selection } from './selection'
  * Day/night off → always day.
  * office-life US-006: typing sparks (sim, gated by ambient life) and the monitor glow of PCs
  * that are on (renderer, follows the lighting) are drawn with the world.
+ * tenx-board US-001: the snapshot's 10x board (`state.tenx`) becomes the whiteboard rows: the
+ * board sprite with phase chips in the world (redrawn only when the row kinds change) and the row
+ * texts on the overlay (in its signature); the board is a hard obstacle for bubbles. A throw in
+ * any of it turns only the board off for the run (one log line).
  */
 export function OfficeView({
   obstacleRef,
@@ -134,6 +150,31 @@ export function OfficeView({
     /** E2E only (scene probe gate): the next draw throws, to check the loop survives it. */
     let failNextDraw = false
     let latest: OfficeState | undefined
+    /** Whiteboard rows of the latest snapshot (undefined: blank board) and their world sprite. */
+    let board: BoardModel | undefined
+    let boardImage: Sprite | undefined
+    let boardKinds = ''
+    const boardGuard = createBoardGuard(logAmbientDisabled, () => {
+      board = undefined
+      boardImage = undefined
+      boardKinds = ''
+      worldStale = true
+      overlayStale = true
+      overlaySig = ''
+      loop.markDirty()
+    })
+    /** Derives the board from `state` (fail-safe); marks the world stale when its sprite changed. */
+    const applyBoard = (state: OfficeState): void => {
+      boardGuard.run(() => {
+        board = boardModel(state.tenx)
+        const kinds = boardKindsSignature(board)
+        if (kinds !== boardKinds) {
+          boardKinds = kinds
+          boardImage = boardSprite(board)
+          worldStale = true
+        }
+      }, undefined)
+    }
     /** Wall-clock ms when the attention cues next change on their own (Infinity: never). */
     let attentionDueAt = Infinity
     /** Shared with the detail panel; offset only in E2E (scene probe gate). */
@@ -211,7 +252,8 @@ export function OfficeView({
           scene.characters.values(),
           waitingClusters(scene),
           outlined,
-          worldParticles(scene)
+          worldParticles(scene),
+          boardGuard.off() ? undefined : boardImage
         )
         drawnVersion = scene.version
         worldStale = false
@@ -241,11 +283,22 @@ export function OfficeView({
         }
         // Skip the text redraw when its content is unchanged (office-life US-001: snapshots
         // and cue refreshes mark the overlay stale without changing what it shows).
-        const sig = `${overlaySignature(scene.nameplates, scene.overflow)}\u0003${bubbleSig}`
+        const shownBoard = boardGuard.off() ? undefined : board
+        const sig = `${overlaySignature(scene.nameplates, scene.overflow, shownBoard)}\u0003${bubbleSig}`
         if (sig !== overlaySig) {
           overlaySig = sig
           labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
-          const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
+          const at = view
+          const boardShown = boardGuard.run(() => {
+            drawBoardText(overlayCtx, shownBoard, at)
+            return shownBoard !== undefined
+          }, false)
+          // The board just failed: clear its half-drawn text (labels only).
+          if (shownBoard && boardGuard.off()) {
+            labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
+          }
+          const extra: Box[] = boardShown ? [...uiObstacles, boardBox(view)] : uiObstacles
+          const obstacles = extra.length > 0 ? [...labels, ...extra] : labels
           bubbles = drawBubbles(
             overlayCtx,
             requests,
@@ -327,6 +380,7 @@ export function OfficeView({
       loop.catchUp()
       latest = state
       reconcile(scene, state)
+      applyBoard(state)
       // Any new event undims its session at once.
       refreshAttention(wallNow())
       publishTargets(state)
@@ -433,7 +487,8 @@ export function OfficeView({
             level: renderer.lighting().level,
             localTimeOverride
           },
-          effects: renderer.effectCounts()
+          effects: renderer.effectCounts(),
+          board: boardGuard.off() ? null : boardProbe(board)
         })
       })
       // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005

@@ -417,11 +417,14 @@ test('QA pixelOfficeScene: read-only, returns copies, exposes nothing beyond the
   expect(result.b.characters[0].x).not.toBe(-999)
   expect(result.b.labels[0].text).toBe('scene-1')
   expect(result.b.overflow).toBe(0)
+  expect(result.b.board).toBeNull()
   // US-005 added `bubbles` (boxes and kinds only, never the bubble text); glanceability US-002
   // the attention clock offset (E2E only); office-life US-007 the ambient settings (booleans),
-  // US-005 the lighting phase / level (enum and numbers), US-006 the effect counts (numbers).
+  // US-005 the lighting phase / level (enum and numbers), US-006 the effect counts (numbers);
+  // tenx-board US-001 the whiteboard rows (display strings only; null here: no 10x project).
   expect(result.keys).toEqual([
     'ambient',
+    'board',
     'bubbles',
     'characters',
     'clockOffsetMs',

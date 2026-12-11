@@ -6,7 +6,7 @@
 // The world renderer applies a level as a multiply tint (room, characters, props) plus additive
 // light pools (desk lamps, window light) baked into the room layer; the attention cues are never
 // tinted.
-import { CLUSTERS, TILE, TOP_WALL_ROWS } from './layout'
+import { CLUSTERS, TILE, TOP_WALL_ROWS, WALL_WINDOW_XS } from './layout'
 import { createBuffer, type PixelBuffer } from './room'
 
 export type LightPhase = 'dawn' | 'day' | 'dusk' | 'night'
@@ -208,8 +208,8 @@ export const LAMP_POOLS: readonly LightPool[] = CLUSTERS.map((c) =>
   ellipsePool((c.rect.x + c.rect.w / 2) * TILE, (c.rect.y + 2) * TILE, 40, 26)
 )
 
-/** Top-wall windows (room.ts paintWallDecor): x of each 32 px window. */
-const WINDOW_XS = [10 * TILE, 17 * TILE]
+/** Top-wall windows (room.ts paintWallDecor): x of each 32 px window (tenx-board: cols 8, 20). */
+const WINDOW_XS = WALL_WINDOW_XS
 
 /** Light falling through each window onto the floor below the wall: a widening, fading wedge. */
 function windowPool(wx: number): LightPool {

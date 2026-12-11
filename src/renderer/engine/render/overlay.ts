@@ -2,6 +2,9 @@
 // fillText on a canvas at device-pixel resolution, positioned from world coordinates × scale.
 // Never DOM/HTML. `layoutLabels` / `layoutBubbles` are pure (measure injected) so placement and
 // truncation are unit-tested.
+// tenx-board US-001: the whiteboard's row texts (`drawBoardText`), drawn on the board after the
+// labels; part of the overlay signature, and the board is a hard obstacle for bubbles.
+import { layoutBoardText, boardTextSignature, type BoardLabel, type BoardModel } from '../board'
 import {
   bubbleFontSize,
   layoutBubbles,
@@ -211,14 +214,46 @@ export type OverlayContext = Pick<
  * What `drawOverlay` draws for these nameplates and "+N" at a fixed view: equal signatures draw
  * equal labels (office-life US-001: unchanged overlays are not redrawn).
  */
-export function overlaySignature(nameplates: readonly Nameplate[], overflow: number): string {
+export function overlaySignature(
+  nameplates: readonly Nameplate[],
+  overflow: number,
+  board?: BoardModel
+): string {
   const plates = nameplates
     .map(
       (p) =>
         `${p.sessionId}\u0000${p.text}\u0000${p.x},${p.y}\u0000${p.quiet === true ? 1 : 0}\u0000${p.wait ?? ''}`
     )
     .join('\u0001')
-  return `${plates}\u0002${overflowText(overflow)}`
+  return `${plates}\u0002${overflowText(overflow)}\u0002${boardTextSignature(board)}`
+}
+
+/** Marker ink of the whiteboard texts (overlay: never tinted). */
+export const BOARD_INK = '#1c1826'
+
+/**
+ * Writes the whiteboard rows (tenx-board US-001) for `model` over what `drawOverlay` drew (no
+ * clear); returns what was drawn. Nothing without a board.
+ */
+export function drawBoardText(
+  ctx: OverlayContext,
+  model: BoardModel | undefined,
+  view: OverlayView
+): BoardLabel[] {
+  if (!model) return []
+  const base = fontSize(view)
+  const measure = (text: string, size: number): number => {
+    ctx.font = overlayFont(size)
+    return ctx.measureText(text).width
+  }
+  const labels = layoutBoardText(model, view, base, measure)
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = BOARD_INK
+  for (const label of labels) {
+    ctx.font = overlayFont(label.size)
+    ctx.fillText(label.text, label.x, label.y)
+  }
+  return labels
 }
 
 const COLOURS = {

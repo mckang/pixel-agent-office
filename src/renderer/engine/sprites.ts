@@ -36,6 +36,7 @@ export const PALETTE: Readonly<Record<string, string>> = {
   U: '#9a5fb0', // light purple
   e: '#99e550', // LED green
   t: '#45283c', // dark plum
+  q: '#f2f0ea', // whiteboard surface (tenx-board)
   a: HIGHLIGHT, // reserved attention colour (approval marker only)
   A: HIGHLIGHT_LIGHT // its pulse frame
 }
@@ -285,6 +286,73 @@ export const CLOCK = sprite([
   '.kkHHHHkk.',
   '...kkkk...'
 ])
+
+/** Whiteboard on the back wall (tenx-board US-001), 128 × 26 px. */
+export const WHITEBOARD_W = 128
+export const WHITEBOARD_H = 26
+/** Writing area inside the frame where the rows go: sprite y 3 … 19 (17 px). */
+export const WHITEBOARD_ROWS_Y = 3
+export const WHITEBOARD_ROWS_H = 17
+/** Phase chip: 4 × 4 px block at sprite x 5 in each row (text starts at x 11). */
+export const WHITEBOARD_CHIP_X = 5
+export const WHITEBOARD_CHIP = 4
+export const WHITEBOARD_TEXT_X = 11
+
+/** Top (fractional sprite px) and height of row `index` of `count` rows on the whiteboard. */
+export function whiteboardRow(index: number, count: number): { y: number; h: number } {
+  const h = WHITEBOARD_ROWS_H / Math.max(1, count)
+  return { y: WHITEBOARD_ROWS_Y + index * h, h }
+}
+
+/**
+ * The whiteboard: aluminium frame, white surface and a marker tray below, with a phase chip per
+ * row (`chips[i]`: palette key of row i's chip, or undefined for a row without one). No chips →
+ * the blank board painted into the room.
+ */
+export function whiteboard(chips: readonly (string | undefined)[] = []): Sprite {
+  const w = WHITEBOARD_W
+  const grid: string[][] = Array.from({ length: WHITEBOARD_H }, () => Array<string>(w).fill('.'))
+  const set = (x: number, y: number, key: string): void => {
+    if (x >= 0 && y >= 0 && x < w && y < WHITEBOARD_H) grid[y][x] = key
+  }
+  const fill = (x: number, y: number, fw: number, fh: number, key: string): void => {
+    for (let py = y; py < y + fh; py++) for (let px = x; px < x + fw; px++) set(px, py, key)
+  }
+  // Frame: outline, light top edge, metal sides and bottom; rounded outer corners.
+  fill(0, 0, w, 23, 'k')
+  fill(1, 1, w - 2, 21, 'h')
+  fill(1, 1, w - 2, 1, 'H')
+  fill(1, 21, w - 2, 1, 'G')
+  fill(2, 2, w - 4, 19, 'q')
+  // A faint shadow under the top frame edge.
+  fill(2, 2, w - 4, 1, 'H')
+  for (const [x, y] of [
+    [0, 0],
+    [w - 1, 0],
+    [0, 22],
+    [w - 1, 22]
+  ] as const) {
+    set(x, y, '.')
+  }
+  // Marker tray: a ledge with a red and a blue marker on it.
+  fill(8, 23, w - 16, 3, 'k')
+  fill(9, 23, w - 18, 2, 'G')
+  fill(9, 23, w - 18, 1, 'h')
+  fill(14, 23, 6, 1, 'r')
+  fill(22, 23, 6, 1, 'b')
+  fill(19, 23, 1, 1, 'k')
+  fill(27, 23, 1, 1, 'k')
+  chips.forEach((key, i) => {
+    if (!key) return
+    const row = whiteboardRow(i, chips.length)
+    const y = Math.round(row.y + (row.h - WHITEBOARD_CHIP) / 2)
+    fill(WHITEBOARD_CHIP_X, y, WHITEBOARD_CHIP, WHITEBOARD_CHIP, key)
+  })
+  return sprite(grid.map((row) => row.join('')))
+}
+
+/** The blank whiteboard (no rows), painted into the static room. */
+export const WHITEBOARD_BLANK = whiteboard()
 
 /** Deterministic pseudo-random sequence (LCG) so generated art is stable across runs. */
 export function seededRandom(seed: number): () => number {

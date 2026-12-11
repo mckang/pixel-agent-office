@@ -190,6 +190,14 @@ export interface SceneSummary {
    * (counts only).
    */
   effects: { particles: number; glows: number }
+  /**
+   * The whiteboard rows shown (tenx-board US-001; the `+N` row excluded): display strings only,
+   * never a path. null when no live session is in a 10x project (blank board) or the board is
+   * off after an error.
+   */
+  board: {
+    rows: { project: string; phaseLabel: string; epic: string; story: string; status: string }[]
+  } | null
 }
 
 /** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */

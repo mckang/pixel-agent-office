@@ -317,11 +317,54 @@ export interface SessionState {
   lastEventAt: number
 }
 
+/** One story row of a 10x project's story board (tenx-board US-003; display strings only). */
+export interface TenxStoryRow {
+  id: string
+  title: string
+  status: string
+}
+
+/**
+ * One 10x project on the office whiteboard (tenx-board, ADR-008 decision 5). Sanitised display
+ * strings only — never a path: `project` is the cwd's basename and `key` an opaque id.
+ */
+export interface TenxProject {
+  /** Opaque stable id (`p` + counter), never derived from the path. */
+  key: string
+  /** Basename of the project's cwd. */
+  project: string
+  /** `unknown` when `.10x/state.json` could not be read or parsed (other fields are `—`). */
+  status: 'ok' | 'unknown'
+  /** Active epic slug, `—` when none. */
+  epic: string
+  /** Phase code (`roadmap`, `0`…`6`, `integration`, `closing`), `?` when unrecognised. */
+  phase: string
+  /** Readable phase (`P4 build`, `integ`, …). */
+  phaseLabel: string
+  /** Active story id, `—` when none. */
+  story: string
+  /** The epic interrupted by the maintenance track, if any. */
+  paused?: { epic: string; phaseLabel: string; story: string }
+  /** Story board rows; undefined = unavailable (US-003). */
+  stories?: TenxStoryRow[]
+  activeStory?: string
+}
+
+/** The whiteboard model: 10x projects of live sessions, ordered by first-seen. */
+export interface TenxBoard {
+  projects: TenxProject[]
+}
+
 /** The whole live model: every known session on this machine. */
 export interface OfficeState {
   sessions: Record<string, SessionState>
   /** When the state last changed (0 = never). */
   updatedAt: number
+  /**
+   * Snapshot only (never set by the reducer): the 10x whiteboard, added by main from its board
+   * service (tenx-board US-001). Absent when no live session is in a 10x project.
+   */
+  tenx?: TenxBoard
 }
 
 /** Key and id of the main agent in `SessionState.agents`. */

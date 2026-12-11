@@ -92,6 +92,16 @@ export const BOOKSHELF: Furniture = { kind: 'bookshelf', x: 3, y: 0, w: 4, h: 2,
 /** Four rack cabinets side by side, one spot in front of each. */
 export const RACK: Furniture = { kind: 'rack', x: 22, y: 0, w: 4, h: 2, facing: 'down' }
 
+/**
+ * Back-wall decor (tenx-board US-001, design §3): two 32 px windows at cols 8 and 20, the clock
+ * between the bookshelf and the left window (col 7), and the whiteboard over cols 11–18. World px.
+ */
+export const WALL_WINDOW_XS: readonly number[] = [8 * TILE, 20 * TILE]
+export const WALL_WINDOW_Y = 6
+export const WALL_CLOCK = { x: 7 * TILE + 3, y: 8 } as const
+/** The whiteboard's box on the wall face (128 × 26 px from x 176, y 4). */
+export const WHITEBOARD_RECT: Rect = { x: 11 * TILE, y: 4, w: 8 * TILE, h: 26 }
+
 export const CLUSTER_COUNT = 8
 export const SEATS_PER_CLUSTER = 4
 /** Width of one cluster column including its aisle. 4 × 7 = 28 inner columns. */
