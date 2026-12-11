@@ -3,8 +3,15 @@
 // Never DOM/HTML. `layoutLabels` / `layoutBubbles` are pure (measure injected) so placement and
 // truncation are unit-tested.
 // tenx-board US-001: the whiteboard's row texts (`drawBoardText`), drawn on the board after the
-// labels; part of the overlay signature, and the board is a hard obstacle for bubbles.
-import { layoutBoardText, boardTextSignature, type BoardLabel, type BoardModel } from '../board'
+// labels; part of the overlay signature, and the board is a hard obstacle for bubbles. US-002:
+// rows that would cover an approval cue passing below the board are left out.
+import {
+  boardAvoidBoxes,
+  boardTextSignature,
+  layoutBoardText,
+  type BoardLabel,
+  type BoardModel
+} from '../board'
 import {
   bubbleFontSize,
   layoutBubbles,
@@ -233,12 +240,14 @@ export const BOARD_INK = '#1c1826'
 
 /**
  * Writes the whiteboard rows (tenx-board US-001) for `model` over what `drawOverlay` drew (no
- * clear); returns what was drawn. Nothing without a board.
+ * clear); returns what was drawn. Nothing without a board. A row that would cover one of `avoid`
+ * (world px: heads with approval cues) is left out (US-002).
  */
 export function drawBoardText(
   ctx: OverlayContext,
   model: BoardModel | undefined,
-  view: OverlayView
+  view: OverlayView,
+  avoid: readonly Box[] = []
 ): BoardLabel[] {
   if (!model) return []
   const base = fontSize(view)
@@ -246,7 +255,7 @@ export function drawBoardText(
     ctx.font = overlayFont(size)
     return ctx.measureText(text).width
   }
-  const labels = layoutBoardText(model, view, base, measure)
+  const labels = layoutBoardText(model, view, base, measure, boardAvoidBoxes(avoid, view))
   ctx.textBaseline = 'middle'
   ctx.fillStyle = BOARD_INK
   for (const label of labels) {

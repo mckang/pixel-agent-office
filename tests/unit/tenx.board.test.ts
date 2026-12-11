@@ -11,6 +11,7 @@ import {
   boardKindsSignature,
   boardModel,
   boardProbe,
+  boardRowCap,
   boardRowText,
   boardSprite,
   boardTextSignature,
@@ -216,32 +217,34 @@ describe('overlay layout', () => {
     expect(l.x + measure(l.text, l.size)).toBeLessThanOrEqual(box.x + box.w)
   })
 
-  it('shrinks a long row by up to a third before truncating', () => {
+  it('shrinks a long row by up to a third, then uses a shorter form before truncating', () => {
     // 38 chars × 0.6 × 12 px = 274 > 226 px; at 10 px 228 still does not fit, at 9 px 205 does.
     const [l] = layoutBoardText(boardModel(board(project())), view, 12, measure)
     expect(l.text).toBe('pixel · tenx-board · P4 build · US-001')
     expect(l.size).toBe(9)
-    // Beyond a third: truncated at 8 px.
+    // Beyond a third (US-002): the story is dropped rather than truncated, at full size.
     const [t] = layoutBoardText(
       boardModel(board(project({ story: 'US-001-and-a-lot-more' }))),
       view,
       12,
       measure
     )
-    expect(t.size).toBe(8)
-    expect(t.text.endsWith('…')).toBe(true)
+    expect(t.text).toBe('pixel · tenx-board · P4 build')
+    expect(t.size).toBe(12)
   })
 
-  it('truncates long rows to the writing area and shrinks the font to the row height', () => {
+  it('truncates the project (keeping the phase) only when no form fits; rows stay legible', () => {
     const long = project({ project: 'a-very-long-project-name-'.repeat(4) })
     const [l] = layoutBoardText(boardModel(board(long)), view, 12, measure)
-    expect(l.text.endsWith('…')).toBe(true)
+    expect(l.text).toMatch(/^a-very-long-.*… P4 build$/)
     expect(measure(l.text, l.size)).toBeLessThanOrEqual(BOARD_TEXT_WIDTH * 2)
+    // Scale 1 (dpr 1): the cap drops to 2 rows, so no row is written below the 8 px floor.
+    const v1 = { ...view, scale: 1 }
     const many = [1, 2, 3].map((i) => project({ key: `k${i}` }))
-    const rows = layoutBoardText(boardModel(board(...many)), { ...view, scale: 1 }, 11, measure)
-    expect(rows).toHaveLength(3)
-    for (const r of rows) expect(r.size).toBeLessThanOrEqual(Math.max(6, Math.floor(17 / 3)))
-    expect(new Set(rows.map((r) => r.y)).size).toBe(3)
+    const rows = layoutBoardText(boardModel(board(...many), boardRowCap(v1)), v1, 11, measure)
+    expect(rows.map((r) => r.text)).toEqual(['pixel P4 build', '+2'])
+    for (const r of rows) expect(r.size).toBe(8)
+    expect(new Set(rows.map((r) => r.y)).size).toBe(2)
   })
 
   it('no board → nothing drawn', () => {

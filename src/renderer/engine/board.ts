@@ -4,15 +4,50 @@
 // phase chip per row (lit like the wall), and the overlay writes the row texts on it (never
 // tinted). The sprite is memoised per row-kind list, so the world item only changes when a row
 // appears / disappears or changes phase group: an idle board causes no redraw.
+// US-002: several projects (first-seen order from main), a paused epic (`maint ⏸ <epic>`), a row
+// cap that depends on the view (rows are never written below `boardMinFont`) and text forms
+// that shorten before they truncate; a row whose text would cover an approval cue is skipped.
 import type { TenxBoard, TenxProject } from '../../shared/types'
 import type { AmbientFeature } from './ambientFailure'
 import type { Box } from './bubbles'
 import { WHITEBOARD_RECT } from './layout'
-import { WHITEBOARD_TEXT_X, WHITEBOARD_W, whiteboard, whiteboardRow, type Sprite } from './sprites'
-import { sanitizeLabel, truncateToWidth } from './text'
+import {
+  WHITEBOARD_ROWS_H,
+  WHITEBOARD_TEXT_X,
+  WHITEBOARD_W,
+  whiteboard,
+  whiteboardRow,
+  type Sprite
+} from './sprites'
+import { ELLIPSIS, sanitizeLabel, truncateToWidth } from './text'
 
 /** Rows the board holds (wall height); more projects → `BOARD_ROW_CAP − 1` rows + a `+N` row. */
 export const BOARD_ROW_CAP = 3
+
+/**
+ * Legibility floor of the board text, CSS px (× dpr device px): the smallest monospace size
+ * whose glyphs stay distinct. A row is never written smaller; a view whose rows would be shorter
+ * shows fewer rows (`boardRowCap`) instead.
+ */
+export const BOARD_MIN_FONT_CSS = 8
+
+/** Smallest board font in device px for `view`. */
+export function boardMinFont(view: { dpr: number }): number {
+  const dpr = Number.isFinite(view.dpr) && view.dpr > 0 ? view.dpr : 1
+  return Math.round(BOARD_MIN_FONT_CSS * dpr)
+}
+
+/**
+ * Row cap for `view`: as many rows as fit the writing area at the legibility floor, between 2
+ * (one project + `+N`) and `BOARD_ROW_CAP`. dpr 1: scale 1 → 2, scale ≥ 2 → 3; dpr 2: scale 2
+ * (the smallest window) → 2, scale ≥ 3 → 3. Without a view (before the first layout): the cap.
+ */
+export function boardRowCap(view?: { scale: number; dpr: number }): number {
+  if (!view) return BOARD_ROW_CAP
+  const scale = Number.isFinite(view.scale) && view.scale > 0 ? view.scale : 1
+  const fit = Math.floor((WHITEBOARD_ROWS_H * scale) / boardMinFont(view))
+  return Math.min(BOARD_ROW_CAP, Math.max(2, fit))
+}
 
 /** Phase group shown by a row's chip colour; `more` is the `+N` row (no chip). */
 export type BoardRowKind = 'design' | 'build' | 'verify' | 'deliver' | 'unknown' | 'more'
@@ -99,19 +134,71 @@ export function boardSprite(model: BoardModel | undefined): Sprite | undefined {
   return image
 }
 
+/** Marks the paused epic on a row whose project runs a maintenance story (US-002 AC3). */
+export const PAUSED_MARK = '⏸'
+
+/** Separator between the fields of a row. */
+const SEP = ' · '
+
 /**
- * Text of a row at `scale` device px per world px: `project · epic · phase · story` from scale 2,
- * the short `project phase` at scale 1; `project ?` when the state could not be read; `+N`.
+ * Text forms of a row, longest first; the overlay writes the first one that fits at a legible
+ * size. The last form is `[head, tail]`: when even that does not fit, `head` (the project) is
+ * truncated and `tail` (phase / maintenance mark) kept.
+ * - ok: `project · epic · phase · story`, `project · epic · phase`, `project phase`
+ * - paused: `project · maint ⏸ epic · phase · story`, `project · maint ⏸ epic · phase`,
+ *   `project · maint ⏸ epic`, `project maint ⏸`
+ * - unknown: `project ?`; `+N`: `+N`.
+ */
+export interface BoardRowForms {
+  forms: string[]
+  head: string
+  tail: string
+}
+
+export function boardRowForms(row: BoardRow): BoardRowForms {
+  if (row.kind === 'more') {
+    const text = `+${row.more ?? 0}`
+    return { forms: [text], head: text, tail: '' }
+  }
+  const p = row.project
+  if (!p) return { forms: [''], head: '', tail: '' }
+  const project = sanitizeLabel(p.project) || '?'
+  if (p.status !== 'ok') return { forms: [`${project} ?`], head: project, tail: ' ?' }
+  const phase = sanitizeLabel(p.phaseLabel) || '?'
+  const story = sanitizeLabel(p.story) || '—'
+  if (p.paused) {
+    const paused = `maint ${PAUSED_MARK} ${sanitizeLabel(p.paused.epic) || '—'}`
+    const tail = ` maint ${PAUSED_MARK}`
+    return {
+      forms: [
+        [project, paused, phase, story].join(SEP),
+        [project, paused, phase].join(SEP),
+        [project, paused].join(SEP),
+        project + tail
+      ],
+      head: project,
+      tail
+    }
+  }
+  const epic = sanitizeLabel(p.epic) || '—'
+  return {
+    forms: [
+      [project, epic, phase, story].join(SEP),
+      [project, epic, phase].join(SEP),
+      `${project} ${phase}`
+    ],
+    head: project,
+    tail: ` ${phase}`
+  }
+}
+
+/**
+ * Preferred text of a row at `scale`: the longest form from scale 2, the shortest at scale 1
+ * (what fits is decided by `layoutBoardText`).
  */
 export function boardRowText(row: BoardRow, scale: number): string {
-  if (row.kind === 'more') return `+${row.more ?? 0}`
-  const p = row.project
-  if (!p) return ''
-  const project = sanitizeLabel(p.project) || '?'
-  if (p.status !== 'ok') return `${project} ?`
-  const phase = sanitizeLabel(p.phaseLabel) || '?'
-  if (scale < 2) return `${project} ${phase}`
-  return [project, sanitizeLabel(p.epic) || '—', phase, sanitizeLabel(p.story) || '—'].join(' · ')
+  const { forms } = boardRowForms(row)
+  return scale < 2 ? forms[forms.length - 1] : forms[0]
 }
 
 /** Overlay content of the board (part of the overlay signature). */
@@ -127,7 +214,8 @@ export function boardTextSignature(model: BoardModel | undefined): string {
             r.project?.status,
             r.project?.epic,
             r.project?.phaseLabel,
-            r.project?.story
+            r.project?.story,
+            r.project?.paused?.epic ?? ''
           ].join('\u0000')
     )
     .join('\u0001')
@@ -166,42 +254,88 @@ export function boardBox(view: BoardTextView): Box {
   }
 }
 
+/**
+ * World-px boxes (character heads with their approval cues) in device px: what the board text
+ * keeps clear of (a cue drawn under overlay text would be hidden by it).
+ */
+export function boardAvoidBoxes(boxes: readonly Box[], view: BoardTextView): Box[] {
+  const o = origin(view)
+  return boxes.map((b) => ({
+    x: o.x + b.x * view.scale,
+    y: o.y + b.y * view.scale,
+    w: b.w * view.scale,
+    h: b.h * view.scale
+  }))
+}
+
 /** Text after the chip, up to the right edge of the writing area (world px). */
 export const BOARD_TEXT_WIDTH = WHITEBOARD_W - WHITEBOARD_TEXT_X - 4
 
+/** Box of a placed label in device px (text extent: left, middle baseline ± half the size). */
+export function boardLabelBox(label: BoardLabel, width: number): Box {
+  return { x: label.x, y: label.y - label.size / 2, w: width, h: label.size }
+}
+
+const intersects = (a: Box, b: Box): boolean =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
 /**
- * Placed row texts for `model` (font `baseSize` device px, shrunk to the row height and, for a
- * long row, by up to a third), truncated to the writing area with `measure(text, size)`.
+ * Placed row texts for `model`. Per row the font is the base size capped by the row height and
+ * never below the legibility floor (`boardMinFont`); the longest text form that fits the writing
+ * area at a size down to 2/3 of that (not below the floor) is used, else the shortest form with
+ * the project truncated (`…`), so text never leaves the board. A row whose text box would cover
+ * one of `avoid` (device px: approval cues of characters passing below the board) is skipped.
  */
 export function layoutBoardText(
   model: BoardModel | undefined,
   view: BoardTextView,
   baseSize: number,
-  measure: (text: string, size: number) => number
+  measure: (text: string, size: number) => number,
+  avoid: readonly Box[] = []
 ): BoardLabel[] {
   if (!model) return []
   const o = origin(view)
   const r = WHITEBOARD_RECT
   const n = model.rows.length
   const maxWidth = BOARD_TEXT_WIDTH * view.scale
+  const min = boardMinFont(view)
   const labels: BoardLabel[] = []
   model.rows.forEach((row, i) => {
     const slot = whiteboardRow(i, n)
-    const full = boardRowText(row, view.scale)
-    // Largest size up to the base font and the row height; a row that is too wide may shrink to
-    // 2/3 of that before it is truncated (a typical row fits at scale 2: 43 chars at 8 px).
-    const top = Math.max(6, Math.min(baseSize, Math.floor(slot.h * view.scale)))
-    const floor = Math.max(6, Math.ceil((top * 2) / 3))
-    let size = top
-    while (size > floor && measure(full, size) > maxWidth) size--
-    const text = truncateToWidth(full, maxWidth, (t) => measure(t, size))
+    const { forms, head, tail } = boardRowForms(row)
+    // Largest size up to the base font and the row height (not below the floor while the row
+    // cap keeps rows tall enough); a long text may shrink to 2/3 of that, never below the floor.
+    const top = Math.max(min, Math.min(baseSize, Math.floor(slot.h * view.scale)))
+    const floor = Math.min(top, Math.max(min, Math.ceil((top * 2) / 3)))
+    let text = ''
+    let size = floor
+    for (const form of forms) {
+      let s = top
+      while (s > floor && measure(form, s) > maxWidth) s--
+      if (measure(form, s) <= maxWidth) {
+        text = form
+        size = s
+        break
+      }
+    }
+    if (!text) {
+      const fit = (t: string): number => measure(t, size)
+      const room = maxWidth - fit(tail)
+      const kept = tail && room > fit(ELLIPSIS) ? truncateToWidth(head, room, fit) : ''
+      text = kept ? kept + tail : truncateToWidth(forms[forms.length - 1], maxWidth, fit)
+    }
     if (!text) return
-    labels.push({
+    const label: BoardLabel = {
       text,
       x: o.x + (r.x + WHITEBOARD_TEXT_X) * view.scale,
       y: Math.round(o.y + (r.y + slot.y + slot.h / 2) * view.scale),
       size
-    })
+    }
+    if (avoid.length > 0) {
+      const box = boardLabelBox(label, measure(text, size))
+      if (avoid.some((b) => intersects(box, b))) return
+    }
+    labels.push(label)
   })
   return labels
 }
@@ -213,12 +347,30 @@ export interface BoardProbeRow {
   epic: string
   story: string
   status: string
+  /** The paused epic while a maintenance story runs (US-002). */
+  paused?: string
 }
 
-/** The board rows shown (the `+N` row excluded), for the scene probe; null without a board. */
-export function boardProbe(model: BoardModel | undefined): { rows: BoardProbeRow[] } | null {
+export interface BoardProbe {
+  rows: BoardProbeRow[]
+  /** Projects behind the `+N` row (0: none). */
+  more: number
+  /** Texts last written on the board (device px font size), in row order. */
+  labels: { text: string; size: number }[]
+}
+
+/**
+ * The board rows shown (the `+N` row excluded) and the texts last drawn, for the scene probe;
+ * null without a board.
+ */
+export function boardProbe(
+  model: BoardModel | undefined,
+  labels: readonly BoardLabel[] = []
+): BoardProbe | null {
   if (!model) return null
   return {
+    more: model.rows.find((r) => r.kind === 'more')?.more ?? 0,
+    labels: labels.map((l) => ({ text: l.text, size: l.size })),
     rows: model.rows.flatMap((r) =>
       r.project
         ? [
@@ -227,7 +379,8 @@ export function boardProbe(model: BoardModel | undefined): { rows: BoardProbeRow
               phaseLabel: r.project.phaseLabel,
               epic: r.project.epic,
               story: r.project.story,
-              status: r.project.status
+              status: r.project.status,
+              ...(r.project.paused && { paused: r.project.paused.epic })
             }
           ]
         : []

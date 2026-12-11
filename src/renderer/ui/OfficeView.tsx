@@ -47,8 +47,10 @@ import {
   boardKindsSignature,
   boardModel,
   boardProbe,
+  boardRowCap,
   boardSprite,
   createBoardGuard,
+  type BoardLabel,
   type BoardModel
 } from '../engine/board'
 import { logAmbientDisabled } from '../engine/ambientFailure'
@@ -101,7 +103,8 @@ import { outlinedKeys, selection } from './selection'
  * tenx-board US-001: the snapshot's 10x board (`state.tenx`) becomes the whiteboard rows: the
  * board sprite with phase chips in the world (redrawn only when the row kinds change) and the row
  * texts on the overlay (in its signature); the board is a hard obstacle for bubbles. A throw in
- * any of it turns only the board off for the run (one log line).
+ * any of it turns only the board off for the run (one log line). US-002: the row cap follows the
+ * view (re-applied on layout) and rows that would cover an approval cue are left out.
  */
 export function OfficeView({
   obstacleRef,
@@ -154,19 +157,26 @@ export function OfficeView({
     let board: BoardModel | undefined
     let boardImage: Sprite | undefined
     let boardKinds = ''
+    /** Board texts last drawn (scene probe). */
+    let boardLabels: BoardLabel[] = []
     const boardGuard = createBoardGuard(logAmbientDisabled, () => {
       board = undefined
       boardImage = undefined
       boardKinds = ''
+      boardLabels = []
       worldStale = true
       overlayStale = true
       overlaySig = ''
       loop.markDirty()
     })
-    /** Derives the board from `state` (fail-safe); marks the world stale when its sprite changed. */
-    const applyBoard = (state: OfficeState): void => {
+    /**
+     * Derives the board from `state` (fail-safe); marks the world stale when its sprite changed.
+     * The row cap follows the view (US-002: fewer rows rather than unreadable ones).
+     */
+    const applyBoard = (state: OfficeState | undefined): void => {
+      if (!state) return
       boardGuard.run(() => {
-        board = boardModel(state.tenx)
+        board = boardModel(state.tenx, boardRowCap(view))
         const kinds = boardKindsSignature(board)
         if (kinds !== boardKinds) {
           boardKinds = kinds
@@ -290,7 +300,7 @@ export function OfficeView({
           labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
           const at = view
           const boardShown = boardGuard.run(() => {
-            drawBoardText(overlayCtx, shownBoard, at)
+            boardLabels = drawBoardText(overlayCtx, shownBoard, at, heads)
             return shownBoard !== undefined
           }, false)
           // The board just failed: clear its half-drawn text (labels only).
@@ -367,6 +377,8 @@ export function OfficeView({
         ? domObstacle(control.getBoundingClientRect(), container.getBoundingClientRect(), view)
         : undefined
       uiObstacles = box ? [box] : []
+      // The board's row cap depends on the scale / dpr.
+      applyBoard(latest)
       worldStale = true
       overlayStale = true
       // The canvas may have been resized (which clears it): recompose and upload everything.
@@ -488,7 +500,7 @@ export function OfficeView({
             localTimeOverride
           },
           effects: renderer.effectCounts(),
-          board: boardGuard.off() ? null : boardProbe(board)
+          board: boardGuard.off() ? null : boardProbe(board, boardLabels)
         })
       })
       // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005

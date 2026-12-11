@@ -17,6 +17,7 @@ import {
   type Sprite
 } from './sprites'
 import type { AmbientSettings } from './ambient'
+import type { BoardProbe } from './board'
 import type { Bubble } from './bubbles'
 import type { Label, OverlayView } from './render/overlay'
 import type { Character } from './sim'
@@ -191,13 +192,11 @@ export interface SceneSummary {
    */
   effects: { particles: number; glows: number }
   /**
-   * The whiteboard rows shown (tenx-board US-001; the `+N` row excluded): display strings only,
-   * never a path. null when no live session is in a 10x project (blank board) or the board is
+   * The whiteboard rows shown (tenx-board US-001; the `+N` row excluded), the hidden count and
+   * the texts drawn (US-002): display strings only, never a path. null when no live session is in a 10x project (blank board) or the board is
    * off after an error.
    */
-  board: {
-    rows: { project: string; phaseLabel: string; epic: string; story: string; status: string }[]
-  } | null
+  board: BoardProbe | null
 }
 
 /** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */
