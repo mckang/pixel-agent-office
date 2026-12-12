@@ -140,6 +140,9 @@ export const TENX_DIR = '.10x'
 export const STATE_FILE = 'state.json'
 /** `state.json` holds a handful of keys; anything larger is not read. */
 export const STATE_MAX_BYTES = 64 * 1024
+export const STATUS_FILE = 'status.md'
+/** `status.md` (story boards, tenx-board US-003): anything larger is not read. */
+export const STATUS_MAX_BYTES = 256 * 1024
 
 /** What a cheap lstat says about one file: enough to tell whether it changed. */
 export interface FileSignature {
@@ -158,15 +161,7 @@ export type TenxStat =
       code?: string
     }
   /** `.10x` is a real directory; `state` is the lstat of `state.json`. */
-  | {
-      kind: 'dir'
-      state:
-        | { kind: 'missing' }
-        | { kind: 'symlink' }
-        | { kind: 'not-regular' }
-        | { kind: 'error'; code?: string }
-        | { kind: 'file'; signature: FileSignature }
-    }
+  | { kind: 'dir'; state: TenxFileStat }
 
 /**
  * lstat `<cwd>/.10x` (must be a real directory owned by `uid`) and `<cwd>/.10x/state.json`.
@@ -189,22 +184,36 @@ export async function statTenx(
   if (dirStat.isSymbolicLink()) return { kind: 'refused', reason: 'tenx-symlink' }
   if (!dirStat.isDirectory()) return { kind: 'refused', reason: 'tenx-not-dir' }
   if (uid !== undefined && dirStat.uid !== uid) return { kind: 'refused', reason: 'tenx-foreign' }
+  return { kind: 'dir', state: await lstatFile(join(dir, STATE_FILE)) }
+}
+
+/** What an lstat says about one fixed file inside `.10x`. */
+export type TenxFileStat =
+  | { kind: 'missing' }
+  | { kind: 'symlink' }
+  | { kind: 'not-regular' }
+  | { kind: 'error'; code?: string }
+  | { kind: 'file'; signature: FileSignature }
+
+async function lstatFile(file: string): Promise<TenxFileStat> {
   try {
-    const stat = await lstat(join(dir, STATE_FILE))
-    if (stat.isSymbolicLink()) return { kind: 'dir', state: { kind: 'symlink' } }
-    if (!stat.isFile()) return { kind: 'dir', state: { kind: 'not-regular' } }
-    return {
-      kind: 'dir',
-      state: {
-        kind: 'file',
-        signature: { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino }
-      }
-    }
+    const stat = await lstat(file)
+    if (stat.isSymbolicLink()) return { kind: 'symlink' }
+    if (!stat.isFile()) return { kind: 'not-regular' }
+    return { kind: 'file', signature: { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino } }
   } catch (error) {
     const code = errnoCode(error)
-    if (code === 'ENOENT') return { kind: 'dir', state: { kind: 'missing' } }
-    return { kind: 'dir', state: { kind: 'error', code } }
+    if (code === 'ENOENT') return { kind: 'missing' }
+    return { kind: 'error', code }
   }
+}
+
+/**
+ * lstat of `<root>/.10x/status.md` (tenx-board US-003): its signature joins the change detection.
+ * Called only after statTenx found `.10x` a real directory of ours. Never throws.
+ */
+export function statTenxStatus(root: string): Promise<TenxFileStat> {
+  return lstatFile(join(root, TENX_DIR, STATUS_FILE))
 }
 
 export type TenxRead =
@@ -239,22 +248,37 @@ async function tenxDirIdentity(
 }
 
 /**
- * Reads `<root>/.10x/state.json` (bounded, no-follow, one link only, our uid) and keeps the text
- * only when `.10x` is the same real directory (dev/ino) right before and right after the read
+ * Reads `<root>/.10x/<name>` (bounded, no-follow, one link only, our uid) and keeps the text only
+ * when `.10x` is the same real directory (dev/ino) right before and right after the read
  * (security TX-US001-L2). O_NOFOLLOW guards only the last path component; this check narrows a
  * `.10x` swap during the read to a window Node cannot close without openat. Never throws.
  */
-export async function readTenxState(
+async function readTenxFile(
   root: string,
-  options: ReadTenxStateOptions = {}
+  name: string,
+  maxBytes: number,
+  options: ReadTenxStateOptions
 ): Promise<TenxRead> {
   const uid = 'uid' in options ? options.uid : process.getuid?.()
   const read = options.read ?? readBoundedFileAsync
   const dir = join(root, TENX_DIR)
   const before = await tenxDirIdentity(dir, uid)
   if (!before) return CHANGED
-  const result = await read(join(dir, STATE_FILE), { maxBytes: STATE_MAX_BYTES, singleLink: true })
+  const result = await read(join(dir, name), { maxBytes, singleLink: true })
   const after = await tenxDirIdentity(dir, uid)
   if (!after || after.dev !== before.dev || after.ino !== before.ino) return CHANGED
   return result
+}
+
+/** `<root>/.10x/state.json` (≤ STATE_MAX_BYTES) under the rules of readTenxFile. */
+export function readTenxState(root: string, options: ReadTenxStateOptions = {}): Promise<TenxRead> {
+  return readTenxFile(root, STATE_FILE, STATE_MAX_BYTES, options)
+}
+
+/** `<root>/.10x/status.md` (≤ STATUS_MAX_BYTES) under the same rules (tenx-board US-003). */
+export function readTenxStatus(
+  root: string,
+  options: ReadTenxStateOptions = {}
+): Promise<TenxRead> {
+  return readTenxFile(root, STATUS_FILE, STATUS_MAX_BYTES, options)
 }

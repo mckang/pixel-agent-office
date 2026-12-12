@@ -1,0 +1,13 @@
+# Status
+
+Some intro.
+
+## Story board - maintenance
+Notes before the table.
+
+|status|Owner| STORY |TITLE|
+|:--|---|:-:|--:|
+|open|me|M-001|Fix the clock|
+|done|me|M-002|Bump deps|
+After the table.
+|ignored|me|M-003|Not part of the board|

@@ -2,7 +2,7 @@
 // A click picks the top-most character whose 16 × 24 sprite box (incl. the head) contains the
 // world pixel: characters are drawn y-sorted, so the last one in draw order wins.
 import { CHARACTER_HEIGHT, CHARACTER_WIDTH, POSE_OFFSET } from './characters'
-import type { Rect } from './layout'
+import { WHITEBOARD_RECT, type Rect } from './layout'
 import type { Character, World } from './sim'
 
 /** World px box of a character's sprite frame (where `render/world.ts` draws it). */
@@ -32,4 +32,20 @@ export function hitTest(
     if (wx >= box.x && wx < box.x + box.w && wy >= box.y && wy < box.y + box.h) return c.key
   }
   return undefined
+}
+
+/**
+ * Whether world pixel (`wx`, `wy`) is on the whiteboard (tenx-board US-003, design §4) while it
+ * shows rows: a blank board is furniture and not clickable. Characters are tested first by the
+ * caller (a character in front of the board wins).
+ */
+export function hitBoard(
+  wx: number,
+  wy: number,
+  board: { rows: readonly unknown[] } | undefined
+): boolean {
+  if (!board || board.rows.length === 0) return false
+  if (!Number.isFinite(wx) || !Number.isFinite(wy)) return false
+  const r = WHITEBOARD_RECT
+  return wx >= r.x && wx < r.x + r.w && wy >= r.y && wy < r.y + r.h
 }

@@ -532,7 +532,8 @@ describe('snapshot privacy (AC6)', () => {
       epic: 'tenx-board',
       phase: '4',
       phaseLabel: 'P4 build',
-      story: 'US-001'
+      story: 'US-001',
+      activeStory: 'US-001'
     })
     // A copy: mutating the snapshot does not reach the service's model.
     snapshot.tenx!.projects[0]!.epic = 'x'

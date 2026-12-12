@@ -1,18 +1,44 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import type { OfficeState } from '../../shared/types'
+import { BoardDetail } from './BoardDetail'
 import { attentionClock } from './clock'
 import { detailModel, endedModel, ENDED_CLOSE_MS, type DetailModel } from './detailModel'
 import { eventFeed } from './sharedFeed'
 import { recentTools } from './recentTools'
 import { panelSide } from './panelSide'
-import { selection, type Selection } from './selection'
+import {
+  agentSelection,
+  isBoardSelection,
+  selection,
+  type AgentSelection,
+  type Selection
+} from './selection'
 import { stateFeed } from './sharedStateFeed'
 
 /** Re-render interval for the ages while the panel is open. */
 const TICK_MS = 1_000
 
-const sameSelection = (a: Selection | null, b: { sessionId: string; agentId: string }): boolean =>
-  !!a && a.sessionId === b.sessionId && a.agentId === b.agentId
+const sameSelection = (a: Selection | null, b: { sessionId: string; agentId: string }): boolean => {
+  const agent = agentSelection(a)
+  return !!agent && agent.sessionId === b.sessionId && agent.agentId === b.agentId
+}
+
+/**
+ * The detail panel of the selection: the 10x board's (tenx-board US-003, `BoardDetail`) or the
+ * selected character's (`AgentDetail`). Same place, same close rules (Esc / close button).
+ */
+export function DetailPanel({
+  hideTargets = false,
+  compact = false
+}: {
+  hideTargets?: boolean
+  compact?: boolean
+}): React.JSX.Element | null {
+  const { selected } = useSyncExternalStore(selection.subscribe, selection.get)
+  const side = useSyncExternalStore(panelSide.subscribe, panelSide.get)
+  if (isBoardSelection(selected)) return <BoardDetail compact={compact} side={side} />
+  return <AgentDetail hideTargets={hideTargets} compact={compact} />
+}
 
 /**
  * Detail panel of the selected character (glanceability US-005): over the office, docked on the
@@ -25,7 +51,7 @@ const sameSelection = (a: Selection | null, b: { sessionId: string; agentId: str
  * as `ended` and the panel closes after 5 s. `hideTargets` (US-008) replaces every target with
  * `hidden`.
  */
-export function DetailPanel({
+function AgentDetail({
   hideTargets = false,
   compact = false
 }: {
@@ -33,7 +59,9 @@ export function DetailPanel({
   /** Compact window (US-007): a narrower panel with a smaller font. */
   compact?: boolean
 }): React.JSX.Element | null {
-  const { selected } = useSyncExternalStore(selection.subscribe, selection.get)
+  const selected: AgentSelection | null = agentSelection(
+    useSyncExternalStore(selection.subscribe, selection.get).selected
+  )
   const side = useSyncExternalStore(panelSide.subscribe, panelSide.get)
   const store = recentTools(eventFeed)
   useSyncExternalStore(store.subscribe, store.version)

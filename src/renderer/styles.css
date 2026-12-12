@@ -695,6 +695,53 @@ body,
   opacity: 0.6;
 }
 
+/* tenx-board US-003: detail panel of the 10x whiteboard (same box as the character panel). */
+.board-detail-project {
+  margin-top: 0.5rem;
+}
+
+.board-detail-heading {
+  margin: 0;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+
+.board-detail-paused {
+  margin: 0.15rem 0 0;
+  color: #c9a26b;
+  overflow-wrap: anywhere;
+}
+
+.board-detail-stories {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: auto;
+}
+
+.board-detail-stories th {
+  text-align: left;
+  font-weight: normal;
+  opacity: 0.6;
+}
+
+.board-detail-stories td,
+.board-detail-stories th {
+  padding: 0.05rem 0.3rem 0.05rem 0;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.board-story-id,
+.board-story-status {
+  white-space: nowrap;
+}
+
+/* Active story: marker + bold + background (never colour alone). */
+.board-story-active {
+  font-weight: bold;
+  background: #3a3a52;
+}
+
 /* Off-canvas character list (keyboard selection): focusable, visually hidden. */
 .office-characters {
   position: absolute;

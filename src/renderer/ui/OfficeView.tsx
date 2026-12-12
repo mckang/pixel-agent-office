@@ -41,7 +41,7 @@ import {
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
 import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
-import { hitTest } from '../engine/hit'
+import { hitBoard, hitTest } from '../engine/hit'
 import {
   boardBox,
   boardKindsSignature,
@@ -57,11 +57,23 @@ import { logAmbientDisabled } from '../engine/ambientFailure'
 import type { Sprite } from '../engine/sprites'
 import { attentionClock } from './clock'
 import { createAmbientSource } from './ambientSource'
-import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
+import {
+  BOARD_TARGET_LABEL,
+  characterTargets,
+  hasBoardTarget,
+  sameTarget,
+  type CharacterTarget
+} from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
 import { stateFeed } from './sharedStateFeed'
 import { createLightingClock } from './lightingClock'
-import { outlinedKeys, selection } from './selection'
+import {
+  agentSelection,
+  BOARD_SELECTION,
+  isBoardSelection,
+  outlinedKeys,
+  selection
+} from './selection'
 
 /**
  * The office (office-renderer US-001/US-002): the world canvas, blitted at the largest integer
@@ -104,7 +116,9 @@ import { outlinedKeys, selection } from './selection'
  * board sprite with phase chips in the world (redrawn only when the row kinds change) and the row
  * texts on the overlay (in its signature); the board is a hard obstacle for bubbles. A throw in
  * any of it turns only the board off for the run (one log line). US-002: the row cap follows the
- * view (re-applied on layout) and rows that would cover an approval cue are left out.
+ * view (re-applied on layout) and rows that would cover an approval cue are left out. US-003: a
+ * click on the board while it shows rows (characters in front of it win) selects the board
+ * (board detail panel); the keyboard list gains a "10x board" entry while there are projects.
  */
 export function OfficeView({
   obstacleRef,
@@ -114,6 +128,7 @@ export function OfficeView({
   hideTargets?: boolean
 }): React.JSX.Element {
   const [targets, setTargets] = useState<CharacterTarget[]>([])
+  const [boardTarget, setBoardTarget] = useState(false)
   const hideTargetsRef = useRef(hideTargets)
   /** Set by the office effect: redraws the bubbles after `hideTargets` changed. */
   const refreshBubblesRef = useRef<(() => void) | undefined>(undefined)
@@ -240,7 +255,13 @@ export function OfficeView({
     /** The detail panel docks away from the selected character (US-007, integration e2e-m1). */
     const syncPanelSide = (): void => {
       const { selected } = selection.get()
-      const c = selected && scene.characters.get(characterKey(selected.sessionId, selected.agentId))
+      // The board is top-centre: the panel keeps its default side (right, below the toggle).
+      if (isBoardSelection(selected)) {
+        panelSide.set('right')
+        return
+      }
+      const agent = agentSelection(selected)
+      const c = agent && scene.characters.get(characterKey(agent.sessionId, agent.agentId))
       if (c) panelSide.set(panelSideFor(c.x))
     }
 
@@ -402,15 +423,22 @@ export function OfficeView({
       loop.markDirty()
     }
 
-    /** Keyboard list: the present characters, re-published only when it changes. */
+    /**
+     * Keyboard list: the present characters (+ the board entry while it has projects),
+     * re-published only when it changes.
+     */
     const publishTargets = (state: OfficeState): void => {
       const next = characterTargets(scene.characters.values(), state)
-      const sig = next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')
+      const withBoard = hasBoardTarget(state)
+      const sig = `${next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')}\u0002${withBoard}`
       if (sig === targetsSig) return
       targetsSig = sig
       setTargets(next)
+      setBoardTarget(withBoard)
       const { focused } = selection.get()
-      if (focused && !next.some((t) => sameTarget(t, focused))) selection.focus(null)
+      if (!focused) return
+      const kept = isBoardSelection(focused) ? withBoard : next.some((t) => sameTarget(t, focused))
+      if (!kept) selection.focus(null)
     }
 
     refreshBubblesRef.current = () => {
@@ -454,7 +482,9 @@ export function OfficeView({
       const key = at && hitTest(scene, at.x, at.y)
       const c = key !== undefined ? scene.characters.get(key) : undefined
       if (c) selection.select({ sessionId: c.sessionId, agentId: c.agentId })
-      else selection.clear()
+      else if (at && hitBoard(at.x, at.y, boardGuard.off() ? undefined : board)) {
+        selection.select(BOARD_SELECTION)
+      } else selection.clear()
     }
     container.addEventListener('click', onClick)
 
@@ -671,6 +701,20 @@ export function OfficeView({
             </button>
           </li>
         ))}
+        {boardTarget && (
+          <li key="board">
+            <button
+              type="button"
+              aria-label={BOARD_TARGET_LABEL}
+              data-board-target="true"
+              onFocus={() => selection.focus(BOARD_SELECTION)}
+              onBlur={() => selection.focus(null)}
+              onClick={() => selection.select(BOARD_SELECTION)}
+            >
+              {BOARD_TARGET_LABEL}
+            </button>
+          </li>
+        )}
       </ul>
     </div>
   )

@@ -38,15 +38,17 @@ export function boardMinFont(view: { dpr: number }): number {
 }
 
 /**
- * Row cap for `view`: as many rows as fit the writing area at the legibility floor, between 2
- * (one project + `+N`) and `BOARD_ROW_CAP`. dpr 1: scale 1 → 2, scale ≥ 2 → 3; dpr 2: scale 2
- * (the smallest window) → 2, scale ≥ 3 → 3. Without a view (before the first layout): the cap.
+ * Row cap for `view`: as many rows as fit the writing area at the legibility floor, between 1
+ * and `BOARD_ROW_CAP`. dpr 1: scale 1 → 2, scale ≥ 2 → 3; dpr 2: scale 2 (the smallest window)
+ * → 2, scale ≥ 3 → 3. Zoomed (fractional dpr, US-002 QA F1): dpr 1.25 / 1.5 at scale 1 and
+ * dpr 2.5 at scale 2 fit only one row (the project, or `+N` for 2+), so rows never overlap or
+ * leave the writing area. Without a view (before the first layout): the cap.
  */
 export function boardRowCap(view?: { scale: number; dpr: number }): number {
   if (!view) return BOARD_ROW_CAP
   const scale = Number.isFinite(view.scale) && view.scale > 0 ? view.scale : 1
   const fit = Math.floor((WHITEBOARD_ROWS_H * scale) / boardMinFont(view))
-  return Math.min(BOARD_ROW_CAP, Math.max(2, fit))
+  return Math.min(BOARD_ROW_CAP, Math.max(1, fit))
 }
 
 /** Phase group shown by a row's chip colour; `more` is the `+N` row (no chip). */

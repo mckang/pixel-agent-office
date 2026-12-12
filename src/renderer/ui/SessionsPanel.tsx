@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { OfficeState } from '../../shared/types'
 import { attentionClock } from './clock'
-import { selection } from './selection'
+import { agentSelection, selection } from './selection'
 import { stateFeed } from './sharedStateFeed'
 import {
   ORPHANED_APPROVAL_BADGE,
@@ -59,7 +59,7 @@ export function SessionsPanel({
   void clockOffset
   const now = attentionClock.now()
   const rows = state ? sessionRows(state, Math.max(now, state.updatedAt), { hideTargets }) : []
-  const selectedId = selected?.sessionId
+  const selectedId = agentSelection(selected)?.sessionId
   const hasSelectedRow = selectedId !== undefined && rows.some((row) => row.key === selectedId)
   // Only on a selection / visibility change (or the row appearing): never fights the user's own
   // scrolling on every state push.
@@ -93,7 +93,7 @@ export function SessionsPanel({
       ) : (
         <ul className="sessions-list" ref={listRef}>
           {rows.map((session) => {
-            const isSelected = selected?.sessionId === session.key
+            const isSelected = selectedId === session.key
             return (
               <li
                 key={session.key}

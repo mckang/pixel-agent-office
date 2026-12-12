@@ -1,12 +1,33 @@
 // Selected character (glanceability US-005, ADR-004 §7): `{ sessionId, agentId } | null`, plus
 // the character the keyboard list has focused (outlined too, no panel). Lives in the renderer;
 // US-003 pushes main's `ui:select` into it through `selectSession`.
+// tenx-board US-003: the selection is either a character (`kind` 'agent', the default when
+// absent, so existing callers keep passing `{ sessionId, agentId }`) or the 10x whiteboard
+// (`{ kind: 'board' }`, opens the board detail; never outlined).
 import { MAIN_AGENT_ID } from '../../shared/types'
 
-export interface Selection {
+/** A character of the office. `kind` may be omitted (agent is the default). */
+export interface AgentSelection {
+  kind?: 'agent'
   sessionId: string
   agentId: string
 }
+
+/** The 10x whiteboard (tenx-board US-003). */
+export interface BoardSelection {
+  kind: 'board'
+}
+
+export type Selection = AgentSelection | BoardSelection
+
+export const BOARD_SELECTION: BoardSelection = Object.freeze({ kind: 'board' })
+
+export const isBoardSelection = (s: Selection | null | undefined): s is BoardSelection =>
+  !!s && s.kind === 'board'
+
+/** The selected character, or null (nothing selected, or the board). */
+export const agentSelection = (s: Selection | null | undefined): AgentSelection | null =>
+  s && s.kind !== 'board' ? s : null
 
 export interface SelectionState {
   selected: Selection | null
@@ -24,13 +45,25 @@ export interface SelectionStore {
   subscribe: (listener: () => void) => () => void
 }
 
-const same = (a: Selection | null, b: Selection | null): boolean =>
-  a === b || (!!a && !!b && a.sessionId === b.sessionId && a.agentId === b.agentId)
+const same = (a: Selection | null, b: Selection | null): boolean => {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (isBoardSelection(a) || isBoardSelection(b)) return isBoardSelection(a) && isBoardSelection(b)
+  return a.sessionId === b.sessionId && a.agentId === b.agentId
+}
 
-const valid = (s: Selection | null): Selection | null =>
-  s && typeof s.sessionId === 'string' && typeof s.agentId === 'string' && s.sessionId && s.agentId
+/** Normalised copy: `{ kind: 'board' }`, `{ sessionId, agentId }` (agent), or null if invalid. */
+const valid = (s: Selection | null): Selection | null => {
+  if (typeof s !== 'object' || s === null) return null
+  if (s.kind === 'board') return BOARD_SELECTION
+  if (s.kind !== undefined && s.kind !== 'agent') return null
+  return typeof s.sessionId === 'string' &&
+    typeof s.agentId === 'string' &&
+    s.sessionId &&
+    s.agentId
     ? { sessionId: s.sessionId, agentId: s.agentId }
     : null
+}
 
 export function createSelectionStore(): SelectionStore {
   let state: SelectionState = { selected: null, focused: null }
@@ -67,13 +100,15 @@ export function applySelectRequest(store: SelectionStore, request: unknown): voi
 }
 
 /** `${sessionId}/${agentId}`, the character key of the office world. */
-export const selectionKey = (s: Selection): string => `${s.sessionId}/${s.agentId}`
+export const selectionKey = (s: AgentSelection): string => `${s.sessionId}/${s.agentId}`
 
-/** Character keys to outline: the selected and the keyboard-focused character. */
+/** Character keys to outline: the selected and the keyboard-focused character (not the board). */
 export function outlinedKeys(state: SelectionState): Set<string> {
   const keys = new Set<string>()
-  if (state.selected) keys.add(selectionKey(state.selected))
-  if (state.focused) keys.add(selectionKey(state.focused))
+  const selected = agentSelection(state.selected)
+  const focused = agentSelection(state.focused)
+  if (selected) keys.add(selectionKey(selected))
+  if (focused) keys.add(selectionKey(focused))
   return keys
 }
 

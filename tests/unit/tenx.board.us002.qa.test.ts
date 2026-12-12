@@ -6,7 +6,7 @@
 // - Idle: the same snapshot and view give the same model / signatures (no redraw while idle); the
 //   row cap change on a view change is the only thing that changes them.
 // - Extremes: empty / whitespace names, a huge `+N`, 1 000-char fields stay inside the writing area.
-// - Page zoom (appMenu zoomIn/zoomOut, fractional dpr): rows must not overlap (it.fails: finding).
+// - Page zoom (appMenu zoomIn/zoomOut, fractional dpr): rows must not overlap (finding F1, fixed in US-003: cap 1).
 import { describe, expect, it } from 'vitest'
 import type { TenxBoard, TenxProject } from '../../src/shared/types'
 import {
@@ -226,14 +226,15 @@ describe('QA: extreme row contents stay inside the writing area', () => {
 describe('QA: page zoom (View > Zoom In/Out → fractional dpr)', () => {
   // appMenu.ts exposes zoomIn / zoomOut; characters-qa already treats DPR 1.5 as a supported
   // view. At dpr 1.25 / 1.5 scale 1 and dpr 2.5 scale 2 the clamped cap (2) gives rows shorter
-  // than the 8 CSS px floor, so the two rows overlap and leave the 17 px writing area.
+  // than the 8 CSS px floor, so the two rows overlapped and left the 17 px writing area. Fixed in
+  // US-003: the cap drops to 1 row there.
   const ZOOMED = [
     { scale: 1, dpr: 1.25 },
     { scale: 1, dpr: 1.5 },
     { scale: 2, dpr: 2.5 }
   ].map((v) => ({ ...v, left: 0, top: 0 }))
 
-  it.fails('rows never overlap and stay in the writing area at zoomed views', () => {
+  it('rows never overlap and stay in the writing area at zoomed views', () => {
     for (const v of ZOOMED) {
       const model = boardModel(board(...many(3)), boardRowCap(v))
       const labels = layoutBoardText(model, v, fontSize(v), measure)

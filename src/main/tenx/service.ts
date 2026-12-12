@@ -4,7 +4,9 @@
 // stable while they move. Roots are resolved when a cwd first appears (cached per cwd, no walk on
 // poll ticks) and again for every live cwd on hidden→visible. While an office window is visible, every
 // TENX_POLL_MS each 10x project's `.10x` and `state.json` are lstat'ed and the file is re-read
-// only when its signature (mtime, size, inode) changed. Nothing touches the disk while hidden;
+// only when its signature (mtime, size, inode) changed; for an `ok` project `status.md` is
+// lstat'ed too and re-read on a change of its signature or of the active epic (US-003: story
+// board, `stories` undefined on any failure). Nothing touches the disk while hidden;
 // becoming visible refreshes at once. Failures make a project `unknown` (one warn line per kind
 // per project, reset on recovery); an unexpected error disables the board for the run with one
 // log line. Logs and the model carry the project basename only, never a path. Electron-free.
@@ -13,8 +15,16 @@ import { basename } from 'node:path'
 import type { TenxBoard, TenxProject } from '../../shared/types'
 import { sanitizeDisplay } from '../ingest/schema'
 import { silentLogger, type Logger } from '../logger'
-import { NONE, parseState, TENX_LIMITS, UNKNOWN_PHASE } from './parse'
-import { readTenxState, statTenx, type TenxRead, type TenxStat } from './read'
+import { NONE, parseState, parseStoryBoard, TENX_LIMITS, UNKNOWN_PHASE } from './parse'
+import {
+  readTenxState,
+  readTenxStatus,
+  statTenx,
+  statTenxStatus,
+  type TenxFileStat,
+  type TenxRead,
+  type TenxStat
+} from './read'
 import type { ProjectRef } from './registry'
 import { findProjectRoot } from './root'
 
@@ -29,12 +39,20 @@ export interface TenxFs {
   findRoot: (cwd: string) => Promise<string | undefined>
   statTenx: (root: string) => Promise<TenxStat>
   readState: (root: string) => Promise<TenxRead>
+  /**
+   * lstat / read of `.10x/status.md` (US-003). Optional so a test double without them simply has
+   * no story boards.
+   */
+  statStatus?: (root: string) => Promise<TenxFileStat>
+  readStatus?: (root: string) => Promise<TenxRead>
 }
 
 export const defaultTenxFs: TenxFs = {
   findRoot: (cwd) => findProjectRoot(cwd, { home: homedir() }),
   statTenx: (root) => statTenx(root),
-  readState: (root) => readTenxState(root)
+  readState: (root) => readTenxState(root),
+  statStatus: (root) => statTenxStatus(root),
+  readStatus: (root) => readTenxStatus(root)
 }
 
 export interface TenxTimers {
@@ -89,6 +107,12 @@ interface Entry {
   model?: TenxProject
   /** Failure kinds already logged for this project (cleared when it recovers). */
   logged: Set<string>
+  /** Signature of the last `status.md` look (with the epic it was parsed for). */
+  statusSignature?: string
+  /** Story rows from the last `status.md` read; undefined = story board unavailable. */
+  stories?: TenxProject['stories']
+  /** `status-*` kinds already logged (cleared when a status.md read succeeds). */
+  statusLogged: Set<string>
   inFlight: boolean
 }
 
@@ -179,6 +203,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
         project: sanitizeDisplay(basename(root), TENX_LIMITS.project) || NONE,
         presence: 'unchecked',
         logged: new Set(),
+        statusLogged: new Set(),
         inFlight: false
       })
     }
@@ -192,6 +217,9 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       entry.model = undefined
       entry.signature = undefined
       entry.logged.clear()
+      entry.statusSignature = undefined
+      entry.stories = undefined
+      entry.statusLogged.clear()
       return
     }
     if (stat.kind === 'refused') {
@@ -205,7 +233,14 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     }
     const { mtimeMs, size, ino } = file.signature
     const signature = `${mtimeMs}:${size}:${ino}`
-    if (signature === entry.signature && entry.model) return
+    if (signature === entry.signature && entry.model) {
+      if (entry.model.status !== 'ok') return
+      // A fresh object: the published board never changes under a listener.
+      const model = { ...entry.model }
+      await checkStatus(entry, model)
+      entry.model = model
+      return
+    }
     const read = await fs.readState(entry.root)
     if (read.kind === 'changed') {
       // `.10x` was swapped around the read: drop the text, look again on the next tick.
@@ -237,7 +272,59 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       story: parsed.story
     }
     if (parsed.paused) model.paused = { ...parsed.paused }
+    if (parsed.story !== NONE) model.activeStory = parsed.story
     entry.model = model
+    await checkStatus(entry, model)
+  }
+
+  const statusFail = (entry: Entry, kind: string): void => {
+    entry.stories = undefined
+    if (entry.statusLogged.has(kind)) return
+    entry.statusLogged.add(kind)
+    logger.warn(`tenx board ${kind} for project ${entry.project}`)
+  }
+
+  /**
+   * The story board of an `ok` project (US-003): status.md is re-read when its signature or the
+   * active epic changed. Any failure leaves `stories` undefined (the row stays ok); refusals log
+   * one `status-<reason>` line per kind; a missing file or a file without a board is not logged.
+   */
+  async function checkStatus(entry: Entry, model: TenxProject): Promise<void> {
+    if (!fs.statStatus || !fs.readStatus) return
+    const stat = await fs.statStatus(entry.root)
+    if (stat.kind !== 'file') {
+      entry.statusSignature = undefined
+      if (stat.kind === 'missing') entry.stories = undefined
+      else statusFail(entry, stat.kind === 'error' ? 'status-stat-error' : `status-${stat.kind}`)
+      return applyStories(entry, model)
+    }
+    const { mtimeMs, size, ino } = stat.signature
+    const signature = `${mtimeMs}:${size}:${ino}:${model.epic}`
+    if (signature !== entry.statusSignature) {
+      const read = await fs.readStatus(entry.root)
+      if (read.kind === 'text') {
+        entry.statusSignature = signature
+        entry.statusLogged.clear()
+        entry.stories = parseStoryBoard(read.text, model.epic)
+      } else if (read.kind === 'missing') {
+        entry.statusSignature = undefined
+        entry.stories = undefined
+      } else if (read.kind === 'changed') {
+        entry.statusSignature = undefined
+        statusFail(entry, 'status-changed')
+      } else {
+        // A transient open/read error is retried next tick; a refused file waits for a change.
+        entry.statusSignature =
+          read.reason === 'open-error' || read.reason === 'read-error' ? undefined : signature
+        statusFail(entry, `status-${read.reason}`)
+      }
+    }
+    applyStories(entry, model)
+  }
+
+  const applyStories = (entry: Entry, model: TenxProject): void => {
+    if (entry.stories) model.stories = entry.stories.map((row) => ({ ...row }))
+    else delete model.stories
   }
 
   async function checkSafely(entry: Entry): Promise<void> {
