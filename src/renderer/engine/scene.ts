@@ -164,6 +164,13 @@ export interface SceneSummary {
      * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`, `chat` (US-004)).
      */
     routine: string
+    /**
+     * 10x role of the subagent from its type (tenx-board US-004: `sde`, `dba`, `qa-engineer`,
+     * `e2e-tester`, `security-engineer`, `sre`), or null (main agent, any other type).
+     */
+    role: string | null
+    /** The role tag drawn in the last world draw (text and world px box), or null. */
+    tag: { text: string; x: number; y: number; w: number; h: number } | null
   }[]
   labels: Label[]
   /**

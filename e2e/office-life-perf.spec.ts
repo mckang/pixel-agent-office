@@ -250,13 +250,22 @@ test('US-001 AC2/AC3/AC5 + US-003 AC8: unfocused idle office — no draws when n
   // US-001 AC7: the whiteboard row is shown while measuring).
   const cwd = tenxProject()
   expect((await postEvent(a.port, token, hookEvent('SessionStart', { cwd }))).status).toBe(202)
+  // tenx-board US-004 AC5: two of them are 10x role subagents (tags drawn while measuring).
+  const restingTypes: Record<string, string> = { a: 'sde', b: 'qa-engineer', c: 'Explore', d: 'x' }
   for (const id of ['a', 'b', 'c', 'd']) {
-    const body = hookEvent('SubagentStart', { cwd, agent_id: `sub-${id}`, agent_type: 'Explore' })
+    const body = hookEvent('SubagentStart', {
+      cwd,
+      agent_id: `sub-${id}`,
+      agent_type: restingTypes[id]
+    })
     expect((await postEvent(a.port, token, body)).status).toBe(202)
   }
   // The turn is over (session idle): resting in the US-003 sense, so they take breaks.
   expect((await postEvent(a.port, token, hookEvent('Stop', { cwd }))).status).toBe(202)
   await expect.poll(async () => (await pageState(a)).characters, { timeout: 15_000 }).toBe(5)
+  await expect
+    .poll(async () => (await scene(a)).characters.filter((c) => c.role !== null).length)
+    .toBe(2)
   await expect
     .poll(async () => (await scene(a)).board?.rows.map((r) => r.phaseLabel), { timeout: 10_000 })
     .toEqual(['P4 build'])
@@ -503,8 +512,12 @@ test('US-006 AC3: 20 typing characters with sparks and glows — focused and unf
   for (const s of ['t1', 't2', 't3', 't4', 't5']) {
     const at = { session_id: s, cwd: `/tmp/${s}` }
     await post(hookEvent('SessionStart', at))
+    // tenx-board US-004 AC5: 10 of the 15 subagents are 10x roles (tags drawn), 5 other types.
+    const types: Record<string, string> = { a: 'sde', b: 'security-engineer', c: 'x' }
     for (const id of ['a', 'b', 'c']) {
-      await post(hookEvent('SubagentStart', { ...at, agent_id: `${s}-${id}`, agent_type: 'x' }))
+      await post(
+        hookEvent('SubagentStart', { ...at, agent_id: `${s}-${id}`, agent_type: types[id] })
+      )
     }
     for (const agent of [undefined, `${s}-a`, `${s}-b`, `${s}-c`]) {
       await post(
@@ -523,6 +536,7 @@ test('US-006 AC3: 20 typing characters with sparks and glows — focused and unf
   await expect
     .poll(async () => (await scene(a)).characters.filter((c) => c.anim === 'type').length)
     .toBe(20)
+  await expect.poll(async () => (await scene(a)).characters.filter((c) => c.tag).length).toBe(10)
   await focusOffice(a, hasFocus(a))
   await sleep(1_000)
 

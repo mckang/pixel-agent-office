@@ -37,6 +37,14 @@ export const PALETTE: Readonly<Record<string, string>> = {
   e: '#99e550', // LED green
   t: '#45283c', // dark plum
   q: '#f2f0ea', // whiteboard surface (tenx-board)
+  // 10x role tags (tenx-board US-004): white letters on one dark hue per role (engine/roles.ts).
+  '0': '#ffffff', // tag text
+  '1': '#2f55c8', // SDE: blue
+  '2': '#2e7d32', // DBA: green
+  '3': '#7a3aa8', // QA: purple
+  '4': '#b02a6e', // E2E: magenta
+  '5': '#b3261e', // SEC: red
+  '6': '#0b6e85', // SRE: cyan
   a: HIGHLIGHT, // reserved attention colour (approval marker only)
   A: HIGHLIGHT_LIGHT // its pulse frame
 }
@@ -353,6 +361,53 @@ export function whiteboard(chips: readonly (string | undefined)[] = []): Sprite 
 
 /** The blank whiteboard (no rows), painted into the static room. */
 export const WHITEBOARD_BLANK = whiteboard()
+
+/**
+ * 3 × 5 pixel font for the 10x role tags (tenx-board US-004): only the letters the tags use
+ * (SDE, DBA, QA, E2E, SEC, SRE). '#' = ink.
+ */
+export const TAG_GLYPHS: Readonly<Record<string, readonly string[]>> = {
+  S: ['###', '#..', '###', '..#', '###'],
+  D: ['##.', '#.#', '#.#', '#.#', '##.'],
+  E: ['###', '#..', '##.', '#..', '###'],
+  B: ['##.', '#.#', '##.', '#.#', '##.'],
+  A: ['.#.', '#.#', '###', '#.#', '#.#'],
+  Q: ['.#.', '#.#', '#.#', '#.#', '.##'],
+  C: ['.##', '#..', '#..', '#..', '.##'],
+  R: ['##.', '#.#', '##.', '#.#', '#.#'],
+  '2': ['##.', '..#', '.#.', '#..', '###']
+}
+export const TAG_GLYPH_W = 3
+export const TAG_GLYPH_H = 5
+
+/**
+ * A role tag pill: `text` in white 3 × 5 letters (1 px apart) on a `fill`-coloured box with a
+ * 1 px margin and transparent corners. Height 7; width 4 × letters + 1 (13 for three letters).
+ * Letters without a glyph are left blank.
+ */
+export function tagPill(text: string, fill: string): Sprite {
+  const w = text.length * (TAG_GLYPH_W + 1) + 1
+  const h = TAG_GLYPH_H + 2
+  const grid: string[][] = Array.from({ length: h }, () => Array<string>(w).fill(fill))
+  for (const [x, y] of [
+    [0, 0],
+    [w - 1, 0],
+    [0, h - 1],
+    [w - 1, h - 1]
+  ] as const) {
+    grid[y][x] = '.'
+  }
+  ;[...text].forEach((ch, i) => {
+    const glyph = TAG_GLYPHS[ch]
+    if (!glyph) return
+    glyph.forEach((row, gy) => {
+      for (let gx = 0; gx < TAG_GLYPH_W; gx++) {
+        if (row[gx] === '#') grid[1 + gy][1 + i * (TAG_GLYPH_W + 1) + gx] = '0'
+      }
+    })
+  })
+  return sprite(grid.map((row) => row.join('')))
+}
 
 /** Deterministic pseudo-random sequence (LCG) so generated art is stable across runs. */
 export function seededRandom(seed: number): () => number {

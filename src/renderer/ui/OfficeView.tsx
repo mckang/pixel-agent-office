@@ -490,6 +490,10 @@ export function OfficeView({
 
     // E2E scene summary: only when main's dev/test gate allows it (office-renderer US-006).
     if (window.pixelOffice.sceneProbe === true) exposeScene()
+    function tagOf(key: string): SceneSummary['characters'][number]['tag'] {
+      const tag = renderer.drawnTags().get(key)
+      return tag ? { text: tag.text, x: tag.x, y: tag.y, w: tag.w, h: tag.h } : null
+    }
     function exposeScene(): void {
       Object.defineProperty(world, 'pixelOfficeScene', {
         configurable: true,
@@ -511,7 +515,9 @@ export function OfficeView({
             raisedHand: c.raisedHand,
             screenOn: c.screenOn,
             attention: c.attention,
-            routine: routineKind(c.routine)
+            routine: routineKind(c.routine),
+            role: c.role ?? null,
+            tag: tagOf(c.key)
           })),
           labels: labels.map((label) => ({ ...label })),
           // Boxes and kinds only: bubble text (tool names / targets) is never exposed here.

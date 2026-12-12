@@ -20,6 +20,9 @@
 // tenx-board US-001: the whiteboard with its phase chips (item `board`, lit like the wall) is
 // drawn first, over the blank board of the room and under everything else; its sprite only
 // changes with the row kinds, so an idle board is never redrawn.
+// tenx-board US-004: a subagent with a 10x role gets its tag pill (item `r<key>`, roles.ts) right
+// after its character (and its sparks), same sort key, so whatever is in front of the character
+// covers the tag too; untinted (identity), dimmed with a quiet character; the markers stay last.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
 import { WHITEBOARD_RECT, WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
@@ -35,6 +38,7 @@ import { drawOrder } from '../scene'
 import { MARKER_FRAMES, SPARK_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
+import { ROLE_TAGS, roleTagSprite, tagBox } from '../roles'
 import { QUIET_ALPHA } from './overlay'
 import {
   DAY_LIGHTING,
@@ -112,6 +116,12 @@ export interface EffectCounts {
   glows: number
 }
 
+/** A role tag drawn in the last draw (tenx-board US-004; E2E scene summary). */
+export interface DrawnTag extends Rect {
+  /** Tag text (`SDE`, `QA`, …). */
+  text: string
+}
+
 export interface WorldRendererOptions {
   /** Clock for the safety net (ms); `performance.now` by default. */
   now?: () => number
@@ -146,6 +156,8 @@ export class WorldRenderer {
   /** Monitor glow per seat (`cluster:seat`), painted on first use; never tinted. */
   private readonly glowCache = new Map<string, TintLayer | null>()
   private effects: EffectCounts = { particles: 0, glows: 0 }
+  /** Role tags of the last draw by character key (US-004). */
+  private tags: ReadonlyMap<string, DrawnTag> = new Map()
   private tintSources: { room: PixelBuffer; floor: PixelBuffer } | undefined
   private readonly now: () => number
   /** The items of the last draw, by id (damage diff). */
@@ -271,6 +283,11 @@ export class WorldRenderer {
     return { ...this.effects }
   }
 
+  /** Role tags drawn in the last draw, by character key (tenx-board US-004). */
+  drawnTags(): ReadonlyMap<string, DrawnTag> {
+    return this.tags
+  }
+
   /** Redraw the whole frame on the next draw (e.g. the visible canvas was resized or cleared). */
   fullRedraw(): void {
     this.forceFull = true
@@ -334,6 +351,7 @@ export class WorldRenderer {
       else sparks.set(p.owner, [p])
     }
     let sparkCount = 0
+    const tags = new Map<string, DrawnTag>()
     let cues = items.length
     if (list.length > 0) {
       for (const item of drawOrder(list)) {
@@ -354,6 +372,12 @@ export class WorldRenderer {
             add(`f${p.id}`, this.spriteImage(SPARK_FRAMES[p.stage], false), p.x, p.y, 1, sortY)
             sparkCount++
           }
+          const role = item.character.role
+          if (role) {
+            const box = tagBox(item.character, role)
+            add(`r${key}`, this.spriteImage(roleTagSprite(role), false), box.x, box.y, quiet, sortY)
+            tags.set(key, { ...box, text: ROLE_TAGS[role] })
+          }
         } else {
           const { sprite, x, y, sortY } = item.prop
           add(`p${x},${y},${sortY}`, this.spriteImage(sprite), x, y, 1, sortY)
@@ -368,6 +392,7 @@ export class WorldRenderer {
       }
     }
     this.effects = { particles: sparkCount, glows: glowing.size }
+    this.tags = tags
     return { items, cues }
   }
 

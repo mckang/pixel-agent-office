@@ -28,6 +28,8 @@
 // turns showing a wordless bubble (`Character.chat`). Either one stopping ends it for both.
 // office-life US-006: a character typing at its desk emits small sparks (particles.ts); they
 // stop with the typing, and ambient life off, leaving the seat or a quiet session clear them.
+// tenx-board US-004: a subagent whose type is a 10x role carries it (`Character.role`, roles.ts)
+// from the snapshot that first names the type; the renderer draws its tag.
 import type { OfficeState, SessionState } from '../../shared/types'
 import { DEFAULT_AMBIENT, sameAmbient, type AmbientSettings } from './ambient'
 import {
@@ -46,6 +48,7 @@ import { assignPalettes, fnv1a } from './palette'
 import { ANIM_FRAMES, IDLE_FRAMES, type CharacterAnim, type Pose } from './characters'
 import { agentAction, isHandRaised, placeFor, type Action, type ActionPlace } from './actions'
 import { bubbleText, type BubbleContent } from './bubbles'
+import { roleOf, type RoleKey } from './roles'
 import { findPath } from './path'
 import {
   EMPTY_SEATING,
@@ -210,6 +213,11 @@ export interface Character {
   chat: string | undefined
   /** Typing sparks (office-life US-006). */
   particles: Emitter
+  /**
+   * 10x role of a subagent (tenx-board US-004): from its agent type, updated when the type
+   * arrives after spawn (unknown → typed); undefined for the main agent and every other type.
+   */
+  role?: RoleKey
 }
 
 /** Per-character attention cue (glanceability design §3). */
@@ -927,6 +935,7 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
       if (!c) c = spawn(world, key, sessionId, agentId, cluster, seat, initial)
       c.present = true
       c.isMain = agent?.isMain === true
+      c.role = c.isMain ? undefined : roleOf(agent?.type)
       c.palette = world.palettes.get(sessionId) ?? c.palette
       c.action = agentAction(agent)
       c.raisedHand = isHandRaised(session, agentId, c.isMain)
