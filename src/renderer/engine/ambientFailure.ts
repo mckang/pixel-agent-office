@@ -4,7 +4,7 @@
 // (which reports only the first frame failure of any kind). Callers log once: on the transition.
 import { describeFrameError } from './loop'
 
-export type AmbientFeature = 'routines' | 'effects' | 'lighting' | 'board'
+export type AmbientFeature = 'routines' | 'effects' | 'lighting' | 'board' | 'roles'
 
 /** `[pixel-office] ambient <feature> disabled after error` (grep string, runbook §2). */
 export function ambientDisabledMessage(feature: AmbientFeature): string {

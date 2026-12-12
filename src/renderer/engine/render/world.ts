@@ -40,7 +40,8 @@ import { drawOrder } from '../scene'
 import { MARKER_FRAMES, SPARK_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
-import { ROLE_TAGS, placeTags, roleTagSprite } from '../roles'
+import { ROLE_TAGS, roleTagSprite } from '../roles'
+import { shownTagSpots } from '../roleTagGuard'
 import { QUIET_ALPHA } from './overlay'
 import {
   DAY_LIGHTING,
@@ -61,8 +62,6 @@ import {
   type DamagePlan,
   type DrawItem
 } from './damage'
-
-const NO_TAG_SPOTS: ReadonlyMap<string, Rect> = new Map()
 
 export type CanvasFactory = (width: number, height: number) => HTMLCanvasElement
 
@@ -358,7 +357,8 @@ export class WorldRenderer {
     const tags = new Map<string, DrawnTag>()
     let cues = items.length
     if (list.length > 0) {
-      const tagSpots = list.some((c) => c.role) ? placeTags(list) : NO_TAG_SPOTS
+      // Guarded (TX-SRE-3): a throw turns the tags off for the run; the frame draws on.
+      const tagSpots = shownTagSpots(list)
       for (const item of drawOrder(list)) {
         if (item.kind === 'character') {
           const { key, palette, pose, anim, frame, flip, x, y, attention, sortY } = item.character

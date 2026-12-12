@@ -26,7 +26,8 @@ import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
 import { clusterTintRect, MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
-import { placeTags, type TagSubject } from './roles'
+import type { TagSubject } from './roles'
+import { shownTagSpots } from './roleTagGuard'
 import { CHAT_SPRITES } from './sprites'
 import { sanitizeLabel, truncateToWidth } from './text'
 
@@ -307,8 +308,8 @@ export function headObstacles(
 ): HeadObstacle[] {
   const out: HeadObstacle[] = []
   const list = [...characters]
-  // Tags where the renderer draws them (moved / left out in crowded spots).
-  const tags = list.some((c) => c.role) ? placeTags(list) : undefined
+  // Tags where the renderer draws them (moved / left out in crowded spots; none once off).
+  const tags = shownTagSpots(list)
   for (const c of list) {
     if (!c.present) continue
     const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
@@ -338,7 +339,7 @@ export function headObstacles(
       ...((c.attention === 'waiting' || c.raisedHand) && { cue: true as const })
     })
     // The role tag (US-004): soft, never a cue (approval cues stay hard for chat bubbles only).
-    const tag = tags?.get(c.key)
+    const tag = tags.get(c.key)
     if (tag) out.push({ key: c.key, ...tag })
   }
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
