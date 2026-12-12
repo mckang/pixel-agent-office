@@ -22,8 +22,15 @@ export const sameTarget = (a: Selection, b: Selection): boolean => {
 /** Accessible name and text of the whiteboard's keyboard entry (tenx-board US-003). */
 export const BOARD_TARGET_LABEL = '10x board'
 
-/** Whether the keyboard list has a board entry: the snapshot's board has projects. */
-export function hasBoardTarget(state: Pick<OfficeState, 'tenx'> | undefined): boolean {
+/**
+ * Whether the keyboard list has a board entry: the snapshot's board has projects and the board
+ * is not switched off by its fail-safe (`boardOff`, like the click path; integration QA F4).
+ */
+export function hasBoardTarget(
+  state: Pick<OfficeState, 'tenx'> | undefined,
+  boardOff = false
+): boolean {
+  if (boardOff) return false
   const projects = state?.tenx?.projects
   return Array.isArray(projects) && projects.length > 0
 }

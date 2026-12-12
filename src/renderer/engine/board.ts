@@ -97,8 +97,15 @@ export function phaseKind(phase: string, status: TenxProject['status'] = 'ok'): 
   }
 }
 
+/** Projects main counted but did not send (`TenxBoard.more`, security TX-EPIC-L1); 0 if invalid. */
+export function unsentProjects(tenx: Pick<TenxBoard, 'more'> | undefined): number {
+  const more = tenx?.more
+  return typeof more === 'number' && Number.isInteger(more) && more > 0 ? more : 0
+}
+
 /**
  * The rows for `tenx`: every project up to the cap, else the first `cap − 1` and a `+N` row.
+ * N counts the projects main did not send (`more`) too, so it is always the true remainder.
  * Undefined (no rows: the blank board) when there is no 10x project.
  */
 export function boardModel(
@@ -107,13 +114,13 @@ export function boardModel(
 ): BoardModel | undefined {
   const projects = Array.isArray(tenx?.projects) ? tenx.projects : []
   if (projects.length === 0) return undefined
-  const shown = projects.length > cap ? projects.slice(0, Math.max(0, cap - 1)) : projects
+  const total = projects.length + unsentProjects(tenx)
+  const shown = total > cap ? projects.slice(0, Math.max(0, cap - 1)) : projects
   const rows: BoardRow[] = shown.map((project) => ({
     kind: phaseKind(String(project.phase), project.status),
     project
   }))
-  if (shown.length < projects.length)
-    rows.push({ kind: 'more', more: projects.length - shown.length })
+  if (shown.length < total) rows.push({ kind: 'more', more: total - shown.length })
   return { rows }
 }
 

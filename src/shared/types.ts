@@ -352,7 +352,10 @@ export interface TenxProject {
 
 /** The whiteboard model: 10x projects of live sessions, ordered by first-seen. */
 export interface TenxBoard {
+  /** The first projects (main publishes at most 16). */
   projects: TenxProject[]
+  /** Live 10x projects beyond the cap, not sent (absent when none). */
+  more?: number
 }
 
 /** The whole live model: every known session on this machine. */

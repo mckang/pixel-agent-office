@@ -6,8 +6,11 @@
 // TENX_POLL_MS each 10x project's `.10x` and `state.json` are lstat'ed and the file is re-read
 // only when its signature (mtime, size, inode) changed; for an `ok` project `status.md` is
 // lstat'ed too and re-read on a change of its signature or of the active epic (US-003: story
-// board, `stories` undefined on any failure). Nothing touches the disk while hidden;
-// becoming visible refreshes at once. Failures make a project `unknown` (one warn line per kind
+// board, `stories` undefined on any failure). Nothing touches the disk while hidden: visibility
+// is checked again before every lstat / read, so a check in flight when the last window hides
+// starts no further file access (integration QA F1); becoming visible refreshes at once. At most
+// TENX_PROJECTS_MAX projects are published (first-seen order), the rest only as a count
+// (`more`, security TX-EPIC-L1). Failures make a project `unknown` (one warn line per kind
 // per project, reset on recovery); an unexpected error disables the board for the run with one
 // log line. Logs and the model carry the project basename only, never a path. Electron-free.
 import { homedir } from 'node:os'
@@ -30,6 +33,13 @@ import { findProjectRoot } from './root'
 
 /** Poll interval while visible: 1.5 s + push coalescing stays under the 3 s criterion (AC2). */
 export const TENX_POLL_MS = 1_500
+
+/**
+ * Most projects published in the board (first-seen order); later ones are counted in `more`.
+ * Bounds the snapshot that rides on every state push (security TX-EPIC-L1): 16 projects with
+ * 40 max-length story rows each is under 100 KiB of JSON.
+ */
+export const TENX_PROJECTS_MAX = 16
 
 export const DISABLED_MESSAGE = 'tenx board disabled after error'
 
@@ -210,7 +220,12 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     entries = next
   }
 
+  /**
+   * One project's look at its files. Returns early, leaving the entry as it was, as soon as no
+   * window is visible: no lstat / read starts after the last window hid (QA F1).
+   */
   async function check(entry: Entry): Promise<void> {
+    if (!visible) return
     const stat = await fs.statTenx(entry.root)
     if (stat.kind === 'absent') {
       entry.presence = 'absent'
@@ -241,6 +256,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       entry.model = model
       return
     }
+    if (!visible) return
     const read = await fs.readState(entry.root)
     if (read.kind === 'changed') {
       // `.10x` was swapped around the read: drop the text, look again on the next tick.
@@ -291,6 +307,8 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
    */
   async function checkStatus(entry: Entry, model: TenxProject): Promise<void> {
     if (!fs.statStatus || !fs.readStatus) return
+    // Hidden meanwhile: keep the last story rows, look again on the next visible check.
+    if (!visible) return applyStories(entry, model)
     const stat = await fs.statStatus(entry.root)
     if (stat.kind !== 'file') {
       entry.statusSignature = undefined
@@ -300,7 +318,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     }
     const { mtimeMs, size, ino } = stat.signature
     const signature = `${mtimeMs}:${size}:${ino}:${model.epic}`
-    if (signature !== entry.statusSignature) {
+    if (signature !== entry.statusSignature && visible) {
       const read = await fs.readStatus(entry.root)
       if (read.kind === 'text') {
         entry.statusSignature = signature
@@ -344,8 +362,14 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
 
   const buildBoard = (): TenxBoard | undefined => {
     const projects: TenxProject[] = []
-    for (const entry of entries.values()) if (entry.model) projects.push(entry.model)
-    return projects.length > 0 ? { projects } : undefined
+    let more = 0
+    for (const entry of entries.values()) {
+      if (!entry.model) continue
+      if (projects.length < TENX_PROJECTS_MAX) projects.push(entry.model)
+      else more++
+    }
+    if (projects.length === 0) return undefined
+    return more > 0 ? { projects, more } : { projects }
   }
 
   const publish = (): void => {

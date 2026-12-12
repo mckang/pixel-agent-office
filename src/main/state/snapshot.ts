@@ -112,6 +112,9 @@ export function toSnapshot(
     ),
     updatedAt: state.updatedAt
   }
-  if (tenx) out.tenx = { projects: tenx.projects.map(tenxProjectSnapshot) }
+  if (tenx) {
+    out.tenx = { projects: tenx.projects.map(tenxProjectSnapshot) }
+    if (Number.isInteger(tenx.more) && tenx.more! > 0) out.tenx.more = tenx.more
+  }
   return out
 }

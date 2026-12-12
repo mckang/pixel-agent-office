@@ -26,7 +26,7 @@ import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
 import { clusterTintRect, MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
-import { roleOf, tagBox } from './roles'
+import { placeTags, type TagSubject } from './roles'
 import { CHAT_SPRITES } from './sprites'
 import { sanitizeLabel, truncateToWidth } from './text'
 
@@ -297,20 +297,19 @@ const RAISED_HAND_END_COL = CHARACTER_WIDTH
  * A still character with a 10x role also lists its tag box (US-004), after its head.
  */
 export function headObstacles(
-  characters: Iterable<{
-    key: string
-    x: number
-    y: number
-    pose: Pose
-    state: string
-    present: boolean
-    raisedHand: boolean
-    attention?: string | null
-    role?: string | null
-  }>
+  characters: Iterable<
+    TagSubject & {
+      state: string
+      present: boolean
+      raisedHand: boolean
+    }
+  >
 ): HeadObstacle[] {
   const out: HeadObstacle[] = []
-  for (const c of characters) {
+  const list = [...characters]
+  // Tags where the renderer draws them (moved / left out in crowded spots).
+  const tags = list.some((c) => c.role) ? placeTags(list) : undefined
+  for (const c of list) {
     if (!c.present) continue
     const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
     if (c.state !== 'seated' && c.state !== 'atPlace') {
@@ -339,8 +338,8 @@ export function headObstacles(
       ...((c.attention === 'waiting' || c.raisedHand) && { cue: true as const })
     })
     // The role tag (US-004): soft, never a cue (approval cues stay hard for chat bubbles only).
-    const role = c.role ? roleOf(c.role) : undefined
-    if (role) out.push({ key: c.key, ...tagBox(c, role) })
+    const tag = tags?.get(c.key)
+    if (tag) out.push({ key: c.key, ...tag })
   }
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 }

@@ -2,6 +2,7 @@
 // Every string comes from main's sanitised board, is sanitised and capped again here (control
 // characters removed, length-capped) and rendered as React text only (AC4).
 import type { OfficeState, TenxProject } from '../../shared/types'
+import { unsentProjects } from '../engine/board'
 import { sanitizeLabel } from '../engine/text'
 import { EMPTY_CELL } from './debugLogModel'
 
@@ -48,6 +49,8 @@ export interface BoardDetailProject {
 
 export interface BoardDetailModel {
   projects: BoardDetailProject[]
+  /** Live 10x projects main did not send (over its cap): noted under the list. */
+  more?: number
 }
 
 const text = (value: unknown, cap: number): string => sanitizeLabel(value, cap) || EMPTY_CELL
@@ -99,5 +102,8 @@ export function boardDetailModel(
 ): BoardDetailModel | undefined {
   const projects = state?.tenx?.projects
   if (!Array.isArray(projects) || projects.length === 0) return undefined
-  return { projects: projects.map(projectModel) }
+  const model: BoardDetailModel = { projects: projects.map(projectModel) }
+  const more = unsentProjects(state?.tenx)
+  if (more > 0) model.more = more
+  return model
 }

@@ -101,13 +101,46 @@ test.beforeAll(async () => {
     if (message.type() === 'error') errors.push(message.text())
   })
   token = readToken(launched.userDataDir)
+  // Diagnostics (integration re-verify): main-side window visibility events, printed with the
+  // tenx log lines when a test fails (the AC4 "row stays unknown" flake).
+  await launched.app.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0]!
+    const g = globalThis as unknown as { qaWindowEvents: string[] }
+    g.qaWindowEvents = []
+    for (const e of ['hide', 'show', 'minimize', 'restore', 'focus', 'blur'] as const) {
+      win.on(e as 'hide', () =>
+        g.qaWindowEvents.push(
+          `${new Date().toISOString()} ${e} visible=${win.isVisible()} min=${win.isMinimized()}`
+        )
+      )
+    }
+  })
   await expect(canvas(window)).toHaveAttribute('data-loop', /.+/, { timeout: 15_000 })
   await send(hookEvent('SessionStart', { session_id: 'qa-a', cwd: projectDir }))
   await expect.poll(() => rows(window), { timeout: 5_000 }).toEqual([OK])
 })
 
+let failed = false
+test.afterEach(() => {
+  const info = test.info()
+  if (info.status !== info.expectedStatus) failed = true
+})
+
 test.afterAll(async () => {
   const text = launched ? log() : ''
+  if (failed && launched) {
+    const events = await launched.app.evaluate(
+      () => (globalThis as unknown as { qaWindowEvents: string[] }).qaWindowEvents
+    )
+    console.log('QA-DIAG window events:\n' + events.join('\n'))
+    console.log(
+      'QA-DIAG tenx log:\n' +
+        text
+          .split('\n')
+          .filter((l) => l.includes('tenx'))
+          .join('\n')
+    )
+  }
   await launched?.dispose()
   launched = undefined
   rmSync(root, { recursive: true, force: true })

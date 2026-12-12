@@ -23,6 +23,8 @@
 // tenx-board US-004: a subagent with a 10x role gets its tag pill (item `r<key>`, roles.ts) right
 // after its character (and its sparks), same sort key, so whatever is in front of the character
 // covers the tag too; untinted (identity), dimmed with a quiet character; the markers stay last.
+// Where the tag goes is decided for the whole frame first (roles.ts placeTags): in crowded spots
+// a tag moves (or is left out) rather than cover a raised arm, a marker or another tag.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
 import { WHITEBOARD_RECT, WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
@@ -38,7 +40,7 @@ import { drawOrder } from '../scene'
 import { MARKER_FRAMES, SPARK_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
-import { ROLE_TAGS, roleTagSprite, tagBox } from '../roles'
+import { ROLE_TAGS, placeTags, roleTagSprite } from '../roles'
 import { QUIET_ALPHA } from './overlay'
 import {
   DAY_LIGHTING,
@@ -59,6 +61,8 @@ import {
   type DamagePlan,
   type DrawItem
 } from './damage'
+
+const NO_TAG_SPOTS: ReadonlyMap<string, Rect> = new Map()
 
 export type CanvasFactory = (width: number, height: number) => HTMLCanvasElement
 
@@ -354,6 +358,7 @@ export class WorldRenderer {
     const tags = new Map<string, DrawnTag>()
     let cues = items.length
     if (list.length > 0) {
+      const tagSpots = list.some((c) => c.role) ? placeTags(list) : NO_TAG_SPOTS
       for (const item of drawOrder(list)) {
         if (item.kind === 'character') {
           const { key, palette, pose, anim, frame, flip, x, y, attention, sortY } = item.character
@@ -373,8 +378,8 @@ export class WorldRenderer {
             sparkCount++
           }
           const role = item.character.role
-          if (role) {
-            const box = tagBox(item.character, role)
+          const box = role && tagSpots.get(key)
+          if (role && box) {
             add(`r${key}`, this.spriteImage(roleTagSprite(role), false), box.x, box.y, quiet, sortY)
             tags.set(key, { ...box, text: ROLE_TAGS[role] })
           }

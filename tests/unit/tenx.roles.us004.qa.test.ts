@@ -155,7 +155,9 @@ describe('QA AC4: a tag never covers another character’s approval cue', () => 
   // (frame x + 16) over columns 12–15 of the character it shares the spot with, so part of a
   // waiting character's raised arm is hidden. Reached with 7+ overflow subagents in one session
   // (contiguous), or with 5+ after a departure leaves a gap. The `!` marker is never covered.
-  it.fails('m1a: 7 overflow agents (contiguous) — overflow 2 keeps its raised arm clear', () => {
+  // Fixed in the integration fix pass (US-004 T2): roles.ts placeTags moves such a tag (left of
+  // the frame / beside the torso) or leaves it out for that frame.
+  it('m1a: 7 overflow agents (contiguous) — overflow 2 keeps its raised arm clear', () => {
     const c = CLUSTERS[0].index
     const refs: SeatRef[] = [
       ...[0, 1, 2, 3].map((index) => ({ kind: 'seat' as const, index })),
@@ -168,7 +170,7 @@ describe('QA AC4: a tag never covers another character’s approval cue', () => 
     expect(coveredCuePixels(waiter, others, 'sde')).toEqual([])
   })
 
-  it.fails('m1b: overflow 0 + 4 (index 2 gone) — overflow 0 keeps its raised arm clear', () => {
+  it('m1b: overflow 0 + 4 (index 2 gone) — overflow 0 keeps its raised arm clear', () => {
     const c = CLUSTERS[0].index
     const waiter = at('w', seatPosition(c, { kind: 'overflow', index: 0 }), waitingOver(0))
     const other = at('o', seatPosition(c, { kind: 'overflow', index: 4 }))
@@ -227,8 +229,8 @@ describe('QA AC4: a tag never covers another character’s approval cue', () => 
 
   // QA finding m1c (MINOR), same mechanism at the rack / bookshelf: with 5 characters at a
   // place, the 5th (spot 4, tile 0, offset [4, 1]) puts its tag over columns 4–15 of the spot-1
-  // character: its raised arm loses 1 px.
-  it.fails('m1c: 5 at the rack — spot 1 keeps its raised arm clear', () => {
+  // character: its raised arm loses 1 px. Fixed by placeTags (US-004 T2).
+  it('m1c: 5 at the rack — spot 1 keeps its raised arm clear', () => {
     const pw = placeSpot('RACK', 1)
     const waiter = at('w', { x: pw.x, y: pw.y, pose: 'standUp' }, waitingOver(0))
     const others = [0, 2, 3, 4].map((o) => {

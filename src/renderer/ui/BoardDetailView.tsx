@@ -106,6 +106,11 @@ export function BoardDetailView({
           )}
         </section>
       ))}
+      {model.more !== undefined && (
+        <p className="detail-empty" data-field="more">
+          +{model.more} more {model.more === 1 ? 'project' : 'projects'} not shown.
+        </p>
+      )}
     </aside>
   )
 }

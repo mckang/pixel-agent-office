@@ -183,6 +183,8 @@ export function OfficeView({
       overlayStale = true
       overlaySig = ''
       loop.markDirty()
+      // The keyboard "10x board" entry goes with it (as the click target does).
+      if (latest) publishTargets(latest)
     })
     /**
      * Derives the board from `state` (fail-safe); marks the world stale when its sprite changed.
@@ -429,7 +431,7 @@ export function OfficeView({
      */
     const publishTargets = (state: OfficeState): void => {
       const next = characterTargets(scene.characters.values(), state)
-      const withBoard = hasBoardTarget(state)
+      const withBoard = hasBoardTarget(state, boardGuard.off())
       const sig = `${next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')}\u0002${withBoard}`
       if (sig === targetsSig) return
       targetsSig = sig
