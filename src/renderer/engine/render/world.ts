@@ -17,9 +17,17 @@
 // office-life US-006: a PC that is on gets a soft glow on its table (under the monitors and the
 // characters; stronger the darker it is), and typing sparks are drawn right after their
 // character. Both are light: drawn untinted. Both are damage items like everything else.
+// tenx-board US-001: the whiteboard with its phase chips (item `board`, lit like the wall) is
+// drawn first, over the blank board of the room and under everything else; its sprite only
+// changes with the row kinds, so an idle board is never redrawn.
+// tenx-board US-004: a subagent with a 10x role gets its tag pill (item `r<key>`, roles.ts) right
+// after its character (and its sparks), same sort key, so whatever is in front of the character
+// covers the tag too; untinted (identity), dimmed with a quiet character; the markers stay last.
+// Where the tag goes is decided for the whole frame first (roles.ts placeTags): in crowded spots
+// a tag moves (or is left out) rather than cover a raised arm, a marker or another tag.
 import { PALETTES, SELECTION } from '../palette'
 import { POSE_OFFSET, renderCharacter, type CharacterAnim, type Pose } from '../characters'
-import { WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
+import { WHITEBOARD_RECT, WORLD_HEIGHT, WORLD_WIDTH, type Rect } from '../layout'
 import {
   blit,
   createBuffer,
@@ -32,6 +40,8 @@ import { drawOrder } from '../scene'
 import { MARKER_FRAMES, SPARK_FRAMES, type Sprite } from '../sprites'
 import { clusterTintRect, markerPosition, paintClusterTint } from '../cues'
 import type { Character } from '../sim'
+import { ROLE_TAGS, roleTagSprite } from '../roles'
+import { shownTagSpots } from '../roleTagGuard'
 import { QUIET_ALPHA } from './overlay'
 import {
   DAY_LIGHTING,
@@ -109,6 +119,12 @@ export interface EffectCounts {
   glows: number
 }
 
+/** A role tag drawn in the last draw (tenx-board US-004; E2E scene summary). */
+export interface DrawnTag extends Rect {
+  /** Tag text (`SDE`, `QA`, …). */
+  text: string
+}
+
 export interface WorldRendererOptions {
   /** Clock for the safety net (ms); `performance.now` by default. */
   now?: () => number
@@ -143,6 +159,8 @@ export class WorldRenderer {
   /** Monitor glow per seat (`cluster:seat`), painted on first use; never tinted. */
   private readonly glowCache = new Map<string, TintLayer | null>()
   private effects: EffectCounts = { particles: 0, glows: 0 }
+  /** Role tags of the last draw by character key (US-004). */
+  private tags: ReadonlyMap<string, DrawnTag> = new Map()
   private tintSources: { room: PixelBuffer; floor: PixelBuffer } | undefined
   private readonly now: () => number
   /** The items of the last draw, by id (damage diff). */
@@ -268,6 +286,11 @@ export class WorldRenderer {
     return { ...this.effects }
   }
 
+  /** Role tags drawn in the last draw, by character key (tenx-board US-004). */
+  drawnTags(): ReadonlyMap<string, DrawnTag> {
+    return this.tags
+  }
+
   /** Redraw the whole frame on the next draw (e.g. the visible canvas was resized or cleared). */
   fullRedraw(): void {
     this.forceFull = true
@@ -291,7 +314,8 @@ export class WorldRenderer {
     characters: Iterable<Character>,
     tinted: Iterable<number>,
     outlined: ReadonlySet<string>,
-    particles: readonly DrawnParticle[]
+    particles: readonly DrawnParticle[],
+    board: Sprite | undefined
   ): { items: Item[]; cues: number } {
     const items: Item[] = []
     const add = (
@@ -304,6 +328,7 @@ export class WorldRenderer {
     ): void => {
       items.push({ id, image, x, y, w: image.width, h: image.height, alpha, z })
     }
+    if (board) add('board', this.spriteImage(board), WHITEBOARD_RECT.x, WHITEBOARD_RECT.y)
     for (const cluster of tinted) {
       const layer = this.tint(cluster)
       if (layer) add(`t${cluster}`, layer.image, layer.x, layer.y)
@@ -329,8 +354,11 @@ export class WorldRenderer {
       else sparks.set(p.owner, [p])
     }
     let sparkCount = 0
+    const tags = new Map<string, DrawnTag>()
     let cues = items.length
     if (list.length > 0) {
+      // Guarded (TX-SRE-3): a throw turns the tags off for the run; the frame draws on.
+      const tagSpots = shownTagSpots(list)
       for (const item of drawOrder(list)) {
         if (item.kind === 'character') {
           const { key, palette, pose, anim, frame, flip, x, y, attention, sortY } = item.character
@@ -349,6 +377,12 @@ export class WorldRenderer {
             add(`f${p.id}`, this.spriteImage(SPARK_FRAMES[p.stage], false), p.x, p.y, 1, sortY)
             sparkCount++
           }
+          const role = item.character.role
+          const box = role && tagSpots.get(key)
+          if (role && box) {
+            add(`r${key}`, this.spriteImage(roleTagSprite(role), false), box.x, box.y, quiet, sortY)
+            tags.set(key, { ...box, text: ROLE_TAGS[role] })
+          }
         } else {
           const { sprite, x, y, sortY } = item.prop
           add(`p${x},${y},${sortY}`, this.spriteImage(sprite), x, y, 1, sortY)
@@ -363,6 +397,7 @@ export class WorldRenderer {
       }
     }
     this.effects = { particles: sparkCount, glows: glowing.size }
+    this.tags = tags
     return { items, cues }
   }
 
@@ -401,7 +436,8 @@ export class WorldRenderer {
   /**
    * Composes the world buffer and blits it to `target` (sized world × scale). `tinted`: clusters
    * of sessions waiting for an approval; `outlined`: keys of the characters drawn with the
-   * selection outline; `particles`: the typing sparks (US-006). Only the rects whose items
+   * selection outline; `particles`: the typing sparks (US-006); `board`: the whiteboard sprite with
+   * its phase chips (tenx-board), none → the room's blank board. Only the rects whose items
    * changed since the last draw are recomposed and uploaded (office-life US-001); the whole frame
    * on the first draw, after `fullRedraw()`, on a target size change, when the damage is too
    * large and at least every `SAFETY_NET_MS`.
@@ -411,10 +447,11 @@ export class WorldRenderer {
     characters: Iterable<Character> = [],
     tinted: Iterable<number> = [],
     outlined: ReadonlySet<string> = NO_KEYS,
-    particles: readonly DrawnParticle[] = NO_PARTICLES
+    particles: readonly DrawnParticle[] = NO_PARTICLES,
+    board?: Sprite
   ): void {
     const now = this.now()
-    const { items, cues } = this.collect(characters, tinted, outlined, particles)
+    const { items, cues } = this.collect(characters, tinted, outlined, particles, board)
     const damage = this.pending
     this.pending = []
     this.items = diffItems(this.items, items, damage)

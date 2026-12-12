@@ -9,13 +9,10 @@
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
-  constants,
   fchmodSync,
-  fstatSync,
   fsyncSync,
   mkdirSync,
   openSync,
-  readSync,
   renameSync,
   rmSync,
   writeSync
@@ -23,6 +20,7 @@ import {
 import { join } from 'node:path'
 import { UI_PREF_KEYS, type UiPrefKey, type UiPrefs } from '../shared/types'
 import { silentLogger, type Logger } from './logger'
+import { readBoundedFile, type BoundedRead } from './tenx/read'
 
 export const PREFS_FILE_NAME = 'preferences.json'
 const PREFS_FILE_MODE = 0o600
@@ -213,47 +211,21 @@ export function createPrefsStore({ dir, logger = silentLogger }: PrefsStoreOptio
   }
 }
 
-type PrefsText = { kind: 'missing' } | { kind: 'refused' } | { kind: 'text'; text: string }
-const MISSING: PrefsText = { kind: 'missing' }
-const REFUSED: PrefsText = { kind: 'refused' }
-
-/** Opened without following a symlink and without blocking on a FIFO (security G-US003-L1). */
-const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
-
 /**
- * Reads the file through one descriptor: opened with O_NOFOLLOW | O_NONBLOCK, checked with
- * fstat (regular file, one link, our uid, ≤ PREFS_MAX_BYTES) and read for at most
- * PREFS_MAX_BYTES + 1 bytes, so a file swapped between the check and the read can neither hang
- * startup nor be read in full. A file of ours with a looser mode is tightened to 0600 (QA m1).
- * `missing` → plain defaults; `refused` → REFUSED_PREFS (the reason is logged here).
+ * Reads the file through one descriptor (`readBoundedFile`: O_NOFOLLOW | O_NONBLOCK, fstat:
+ * regular file, one link, our uid, ≤ PREFS_MAX_BYTES; at most PREFS_MAX_BYTES + 1 bytes read),
+ * so a file swapped between the check and the read can neither hang startup nor be read in
+ * full. A file of ours with a looser mode is tightened to 0600 (QA m1). `missing` → plain
+ * defaults; `refused` → REFUSED_PREFS (the reason is logged here).
  */
-function readPrefsText(file: string, logger: Logger): PrefsText {
-  let fd: number
-  try {
-    fd = openSync(file, READ_FLAGS)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT') return MISSING
-    // ELOOP: a symlink at the path. The next write replaces the link itself.
-    if (code === 'ELOOP') logger.warn(`preferences path is not a regular file; ${REFUSED_SUFFIX}`)
-    else logger.warn(`cannot read preferences; ${REFUSED_SUFFIX}`, { code })
-    return REFUSED
-  }
-  try {
-    const stat = fstatSync(fd)
+function readPrefsText(file: string, logger: Logger): BoundedRead {
+  const result = readBoundedFile(file, {
+    maxBytes: PREFS_MAX_BYTES,
     // A hard link (nlink > 1) or a file owned by someone else is not ours to read or chmod
     // (security G-US004-L1); the next write's rename replaces the path entry anyway.
-    const uid = process.getuid?.()
-    const foreign = uid !== undefined && stat.uid !== uid
-    if (!stat.isFile() || stat.nlink !== 1 || foreign) {
-      logger.warn(`preferences path is not a regular file; ${REFUSED_SUFFIX}`)
-      return REFUSED
-    }
-    if (stat.size > PREFS_MAX_BYTES) {
-      logger.warn(`preferences file too large; ${REFUSED_SUFFIX}`, { bytes: stat.size })
-      return REFUSED
-    }
-    if ((stat.mode & 0o777) !== PREFS_FILE_MODE) {
+    singleLink: true,
+    afterCheck: (fd, stat) => {
+      if ((stat.mode & 0o777) === PREFS_FILE_MODE) return
       try {
         fchmodSync(fd, PREFS_FILE_MODE)
       } catch (error) {
@@ -262,26 +234,25 @@ function readPrefsText(file: string, logger: Logger): PrefsText {
         })
       }
     }
-    const buffer = Buffer.alloc(PREFS_MAX_BYTES + 1)
-    let length = 0
-    while (length < buffer.length) {
-      const read = readSync(fd, buffer, length, buffer.length - length, null)
-      if (read === 0) break
-      length += read
-    }
-    if (length > PREFS_MAX_BYTES) {
-      logger.warn(`preferences file too large; ${REFUSED_SUFFIX}`, { bytes: length })
-      return REFUSED
-    }
-    return { kind: 'text', text: buffer.toString('utf8', 0, length) }
-  } catch (error) {
-    logger.warn(`cannot read preferences; ${REFUSED_SUFFIX}`, {
-      code: (error as NodeJS.ErrnoException).code
-    })
-    return REFUSED
-  } finally {
-    closeSync(fd)
+  })
+  if (result.kind !== 'refused') return result
+  switch (result.reason) {
+    // ELOOP: a symlink at the path. The next write replaces the link itself.
+    case 'symlink':
+    case 'not-regular':
+    case 'hardlink':
+    case 'foreign':
+      logger.warn(`preferences path is not a regular file; ${REFUSED_SUFFIX}`)
+      break
+    case 'too-large':
+      logger.warn(`preferences file too large; ${REFUSED_SUFFIX}`, { bytes: result.bytes })
+      break
+    case 'open-error':
+    case 'read-error':
+      logger.warn(`cannot read preferences; ${REFUSED_SUFFIX}`, { code: result.code })
+      break
   }
+  return result
 }
 
 function load(file: string, logger: Logger): Prefs {

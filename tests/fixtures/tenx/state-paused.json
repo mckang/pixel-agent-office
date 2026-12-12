@@ -1,0 +1,11 @@
+{
+  "roadmap_approved": true,
+  "active_epic": "maintenance",
+  "phase": "5",
+  "active_story": "US-007",
+  "paused": {
+    "epic": "tenx-board",
+    "phase": "4",
+    "story": "US-002"
+  }
+}

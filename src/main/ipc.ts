@@ -17,6 +17,7 @@ import { createPushGate, type PushGate } from './pushGate'
 import { isAllowedNavigation } from './security'
 import { toSnapshot } from './state/snapshot'
 import type { StateStore } from './state/store'
+import type { TenxBoardService } from './tenx/service'
 
 export interface IpcOptions {
   bus: EventBus
@@ -35,6 +36,11 @@ export interface IpcOptions {
   prefs: Pick<PrefsStore, 'get' | 'set' | 'onChange'>
   /** Backs `pixel:session-mute` (runtime only); muted sessions are flagged in the snapshots. */
   mutes: Pick<MuteStore, 'set' | 'isMuted' | 'onChange'>
+  /**
+   * The 10x whiteboard (tenx-board US-001): its model rides in every snapshot, a change is
+   * re-pushed like a mute change, and it polls only while an app window is visible.
+   */
+  tenx?: Pick<TenxBoardService, 'board' | 'onChange' | 'setVisible'>
 }
 
 export interface IpcPushes {
@@ -58,7 +64,8 @@ export function registerIpc({
   state,
   counters,
   prefs,
-  mutes
+  mutes,
+  tenx
 }: IpcOptions): IpcPushes {
   /** Invoke handler that only answers the app's own page. */
   function handleTrusted(channel: string, handler: (...args: unknown[]) => Promise<unknown>): void {
@@ -80,7 +87,8 @@ export function registerIpc({
   handleTrusted(IPC_CHANNELS.hooksDismissTokenNotice, (...args) =>
     hooks.dismissTokenNotice(...args)
   )
-  const snapshotOf = (current: OfficeState): OfficeState => toSnapshot(current, mutes.isMuted)
+  const snapshotOf = (current: OfficeState): OfficeState =>
+    toSnapshot(current, mutes.isMuted, tenx?.board())
   handleTrusted(IPC_CHANNELS.getState, async () => snapshotOf(state.getState()))
   handleTrusted(IPC_CHANNELS.getIngestStats, async () => counters.snapshot())
   // Booleans only: bounds are main-owned (US-007) and never cross to the renderer.
@@ -109,7 +117,9 @@ export function registerIpc({
   const gate = createPushGate<OfficeState, IngestEvent>({
     bufferSize: EVENT_BUFFER_SIZE,
     snapshot: () => snapshotOf(state.getState()),
-    onGap: (dropped) => logger.info('hidden window missed more events than buffered', { dropped })
+    onGap: (dropped) => logger.info('hidden window missed more events than buffered', { dropped }),
+    // After a window's show snapshot: the board refreshes and re-pushes if it changed meanwhile.
+    onVisibleChange: (visible) => tenx?.setVisible(visible)
   })
   trackWindows(gate, appUrl)
   bus.on('event', (event) => gate.event(event))
@@ -119,6 +129,8 @@ export function registerIpc({
   state.subscribe(pushState)
   // A mute change (panel, tray, SessionEnd) is not a state change: push the flag at once.
   mutes.onChange(() => pushState(state.getState()))
+  // Same for a 10x board change (file edited, project appeared / left).
+  tenx?.onChange(() => pushState(state.getState()))
 
   bus.on('status', (status) => {
     for (const win of BrowserWindow.getAllWindows()) {

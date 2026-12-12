@@ -14,6 +14,7 @@ import {
 } from '../engine/bubbles'
 import {
   domObstacle,
+  drawBoardText,
   drawBubbles,
   drawOverlay,
   overlaySignature,
@@ -40,14 +41,39 @@ import {
 import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
 import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
-import { hitTest } from '../engine/hit'
+import { hitBoard, hitTest } from '../engine/hit'
+import {
+  boardBox,
+  boardKindsSignature,
+  boardModel,
+  boardProbe,
+  boardRowCap,
+  boardSprite,
+  createBoardGuard,
+  type BoardLabel,
+  type BoardModel
+} from '../engine/board'
+import { logAmbientDisabled } from '../engine/ambientFailure'
+import type { Sprite } from '../engine/sprites'
 import { attentionClock } from './clock'
 import { createAmbientSource } from './ambientSource'
-import { characterTargets, sameTarget, type CharacterTarget } from './characterTargets'
+import {
+  BOARD_TARGET_LABEL,
+  characterTargets,
+  hasBoardTarget,
+  sameTarget,
+  type CharacterTarget
+} from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
 import { stateFeed } from './sharedStateFeed'
 import { createLightingClock } from './lightingClock'
-import { outlinedKeys, selection } from './selection'
+import {
+  agentSelection,
+  BOARD_SELECTION,
+  isBoardSelection,
+  outlinedKeys,
+  selection
+} from './selection'
 
 /**
  * The office (office-renderer US-001/US-002): the world canvas, blitted at the largest integer
@@ -86,6 +112,13 @@ import { outlinedKeys, selection } from './selection'
  * Day/night off → always day.
  * office-life US-006: typing sparks (sim, gated by ambient life) and the monitor glow of PCs
  * that are on (renderer, follows the lighting) are drawn with the world.
+ * tenx-board US-001: the snapshot's 10x board (`state.tenx`) becomes the whiteboard rows: the
+ * board sprite with phase chips in the world (redrawn only when the row kinds change) and the row
+ * texts on the overlay (in its signature); the board is a hard obstacle for bubbles. A throw in
+ * any of it turns only the board off for the run (one log line). US-002: the row cap follows the
+ * view (re-applied on layout) and rows that would cover an approval cue are left out. US-003: a
+ * click on the board while it shows rows (characters in front of it win) selects the board
+ * (board detail panel); the keyboard list gains a "10x board" entry while there are projects.
  */
 export function OfficeView({
   obstacleRef,
@@ -95,6 +128,7 @@ export function OfficeView({
   hideTargets?: boolean
 }): React.JSX.Element {
   const [targets, setTargets] = useState<CharacterTarget[]>([])
+  const [boardTarget, setBoardTarget] = useState(false)
   const hideTargetsRef = useRef(hideTargets)
   /** Set by the office effect: redraws the bubbles after `hideTargets` changed. */
   const refreshBubblesRef = useRef<(() => void) | undefined>(undefined)
@@ -134,6 +168,40 @@ export function OfficeView({
     /** E2E only (scene probe gate): the next draw throws, to check the loop survives it. */
     let failNextDraw = false
     let latest: OfficeState | undefined
+    /** Whiteboard rows of the latest snapshot (undefined: blank board) and their world sprite. */
+    let board: BoardModel | undefined
+    let boardImage: Sprite | undefined
+    let boardKinds = ''
+    /** Board texts last drawn (scene probe). */
+    let boardLabels: BoardLabel[] = []
+    const boardGuard = createBoardGuard(logAmbientDisabled, () => {
+      board = undefined
+      boardImage = undefined
+      boardKinds = ''
+      boardLabels = []
+      worldStale = true
+      overlayStale = true
+      overlaySig = ''
+      loop.markDirty()
+      // The keyboard "10x board" entry goes with it (as the click target does).
+      if (latest) publishTargets(latest)
+    })
+    /**
+     * Derives the board from `state` (fail-safe); marks the world stale when its sprite changed.
+     * The row cap follows the view (US-002: fewer rows rather than unreadable ones).
+     */
+    const applyBoard = (state: OfficeState | undefined): void => {
+      if (!state) return
+      boardGuard.run(() => {
+        board = boardModel(state.tenx, boardRowCap(view))
+        const kinds = boardKindsSignature(board)
+        if (kinds !== boardKinds) {
+          boardKinds = kinds
+          boardImage = boardSprite(board)
+          worldStale = true
+        }
+      }, undefined)
+    }
     /** Wall-clock ms when the attention cues next change on their own (Infinity: never). */
     let attentionDueAt = Infinity
     /** Shared with the detail panel; offset only in E2E (scene probe gate). */
@@ -189,7 +257,13 @@ export function OfficeView({
     /** The detail panel docks away from the selected character (US-007, integration e2e-m1). */
     const syncPanelSide = (): void => {
       const { selected } = selection.get()
-      const c = selected && scene.characters.get(characterKey(selected.sessionId, selected.agentId))
+      // The board is top-centre: the panel keeps its default side (right, below the toggle).
+      if (isBoardSelection(selected)) {
+        panelSide.set('right')
+        return
+      }
+      const agent = agentSelection(selected)
+      const c = agent && scene.characters.get(characterKey(agent.sessionId, agent.agentId))
       if (c) panelSide.set(panelSideFor(c.x))
     }
 
@@ -211,7 +285,8 @@ export function OfficeView({
           scene.characters.values(),
           waitingClusters(scene),
           outlined,
-          worldParticles(scene)
+          worldParticles(scene),
+          boardGuard.off() ? undefined : boardImage
         )
         drawnVersion = scene.version
         worldStale = false
@@ -241,11 +316,22 @@ export function OfficeView({
         }
         // Skip the text redraw when its content is unchanged (office-life US-001: snapshots
         // and cue refreshes mark the overlay stale without changing what it shows).
-        const sig = `${overlaySignature(scene.nameplates, scene.overflow)}\u0003${bubbleSig}`
+        const shownBoard = boardGuard.off() ? undefined : board
+        const sig = `${overlaySignature(scene.nameplates, scene.overflow, shownBoard)}\u0003${bubbleSig}`
         if (sig !== overlaySig) {
           overlaySig = sig
           labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
-          const obstacles = uiObstacles.length > 0 ? [...labels, ...uiObstacles] : labels
+          const at = view
+          const boardShown = boardGuard.run(() => {
+            boardLabels = drawBoardText(overlayCtx, shownBoard, at, heads)
+            return shownBoard !== undefined
+          }, false)
+          // The board just failed: clear its half-drawn text (labels only).
+          if (shownBoard && boardGuard.off()) {
+            labels = drawOverlay(overlayCtx, scene.nameplates, scene.overflow, view)
+          }
+          const extra: Box[] = boardShown ? [...uiObstacles, boardBox(view)] : uiObstacles
+          const obstacles = extra.length > 0 ? [...labels, ...extra] : labels
           bubbles = drawBubbles(
             overlayCtx,
             requests,
@@ -314,6 +400,8 @@ export function OfficeView({
         ? domObstacle(control.getBoundingClientRect(), container.getBoundingClientRect(), view)
         : undefined
       uiObstacles = box ? [box] : []
+      // The board's row cap depends on the scale / dpr.
+      applyBoard(latest)
       worldStale = true
       overlayStale = true
       // The canvas may have been resized (which clears it): recompose and upload everything.
@@ -327,6 +415,7 @@ export function OfficeView({
       loop.catchUp()
       latest = state
       reconcile(scene, state)
+      applyBoard(state)
       // Any new event undims its session at once.
       refreshAttention(wallNow())
       publishTargets(state)
@@ -336,15 +425,22 @@ export function OfficeView({
       loop.markDirty()
     }
 
-    /** Keyboard list: the present characters, re-published only when it changes. */
+    /**
+     * Keyboard list: the present characters (+ the board entry while it has projects),
+     * re-published only when it changes.
+     */
     const publishTargets = (state: OfficeState): void => {
       const next = characterTargets(scene.characters.values(), state)
-      const sig = next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')
+      const withBoard = hasBoardTarget(state, boardGuard.off())
+      const sig = `${next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')}\u0002${withBoard}`
       if (sig === targetsSig) return
       targetsSig = sig
       setTargets(next)
+      setBoardTarget(withBoard)
       const { focused } = selection.get()
-      if (focused && !next.some((t) => sameTarget(t, focused))) selection.focus(null)
+      if (!focused) return
+      const kept = isBoardSelection(focused) ? withBoard : next.some((t) => sameTarget(t, focused))
+      if (!kept) selection.focus(null)
     }
 
     refreshBubblesRef.current = () => {
@@ -388,12 +484,18 @@ export function OfficeView({
       const key = at && hitTest(scene, at.x, at.y)
       const c = key !== undefined ? scene.characters.get(key) : undefined
       if (c) selection.select({ sessionId: c.sessionId, agentId: c.agentId })
-      else selection.clear()
+      else if (at && hitBoard(at.x, at.y, boardGuard.off() ? undefined : board)) {
+        selection.select(BOARD_SELECTION)
+      } else selection.clear()
     }
     container.addEventListener('click', onClick)
 
     // E2E scene summary: only when main's dev/test gate allows it (office-renderer US-006).
     if (window.pixelOffice.sceneProbe === true) exposeScene()
+    function tagOf(key: string): SceneSummary['characters'][number]['tag'] {
+      const tag = renderer.drawnTags().get(key)
+      return tag ? { text: tag.text, x: tag.x, y: tag.y, w: tag.w, h: tag.h } : null
+    }
     function exposeScene(): void {
       Object.defineProperty(world, 'pixelOfficeScene', {
         configurable: true,
@@ -415,7 +517,9 @@ export function OfficeView({
             raisedHand: c.raisedHand,
             screenOn: c.screenOn,
             attention: c.attention,
-            routine: routineKind(c.routine)
+            routine: routineKind(c.routine),
+            role: c.role ?? null,
+            tag: tagOf(c.key)
           })),
           labels: labels.map((label) => ({ ...label })),
           // Boxes and kinds only: bubble text (tool names / targets) is never exposed here.
@@ -433,7 +537,8 @@ export function OfficeView({
             level: renderer.lighting().level,
             localTimeOverride
           },
-          effects: renderer.effectCounts()
+          effects: renderer.effectCounts(),
+          board: boardGuard.off() ? null : boardProbe(board, boardLabels)
         })
       })
       // Day/night lighting at a fixed local time in minutes since midnight (office-life US-005
@@ -604,6 +709,20 @@ export function OfficeView({
             </button>
           </li>
         ))}
+        {boardTarget && (
+          <li key="board">
+            <button
+              type="button"
+              aria-label={BOARD_TARGET_LABEL}
+              data-board-target="true"
+              onFocus={() => selection.focus(BOARD_SELECTION)}
+              onBlur={() => selection.focus(null)}
+              onClick={() => selection.select(BOARD_SELECTION)}
+            >
+              {BOARD_TARGET_LABEL}
+            </button>
+          </li>
+        )}
       </ul>
     </div>
   )

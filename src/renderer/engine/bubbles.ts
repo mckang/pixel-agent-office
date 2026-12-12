@@ -19,11 +19,15 @@
 // US-004 T3 (integration E2E F1): chat bubbles are decorative, so they take only their default
 // slot (centred, straight above the speaker: no lifted slot, no long leader) or are skipped, and
 // the floor highlight of a waiting cluster is a hard obstacle for them (`chatKeepOut`).
+// tenx-board US-004: a still character's 10x role tag (beside its head) is a soft obstacle too,
+// listed under the character's own key (its own bubble, above the head, never avoids it).
 import type { AgentState, SessionState } from '../../shared/types'
 import { currentActivityOf, isHandRaised } from './actions'
 import { CHARACTER_WIDTH, POSE_OFFSET, type Pose } from './characters'
 import { clusterTintRect, MARKER_BUBBLE_LIFT } from './cues'
 import type { OverlayView } from './render/overlay'
+import type { TagSubject } from './roles'
+import { shownTagSpots } from './roleTagGuard'
 import { CHAT_SPRITES } from './sprites'
 import { sanitizeLabel, truncateToWidth } from './text'
 
@@ -291,21 +295,22 @@ const RAISED_HAND_END_COL = CHARACTER_WIDTH
  * Exception (US-004 T2): a walker showing a cue (`!` marker or raised hand) is listed with
  * `moving`, so chat bubbles never cover it; its box spans the whole frame width (the raised arm
  * is mirrored when walking left) from the marker / hand top down to the chin.
+ * A still character with a 10x role also lists its tag box (US-004), after its head.
  */
 export function headObstacles(
-  characters: Iterable<{
-    key: string
-    x: number
-    y: number
-    pose: Pose
-    state: string
-    present: boolean
-    raisedHand: boolean
-    attention?: string | null
-  }>
+  characters: Iterable<
+    TagSubject & {
+      state: string
+      present: boolean
+      raisedHand: boolean
+    }
+  >
 ): HeadObstacle[] {
   const out: HeadObstacle[] = []
-  for (const c of characters) {
+  const list = [...characters]
+  // Tags where the renderer draws them (moved / left out in crowded spots; none once off).
+  const tags = shownTagSpots(list)
+  for (const c of list) {
     if (!c.present) continue
     const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
     if (c.state !== 'seated' && c.state !== 'atPlace') {
@@ -333,6 +338,9 @@ export function headObstacles(
       h: HEAD_END_ROW - top,
       ...((c.attention === 'waiting' || c.raisedHand) && { cue: true as const })
     })
+    // The role tag (US-004): soft, never a cue (approval cues stay hard for chat bubbles only).
+    const tag = tags.get(c.key)
+    if (tag) out.push({ key: c.key, ...tag })
   }
   return out.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
 }

@@ -1,0 +1,469 @@
+// The 10x whiteboard model (tenx-board US-001, ADR-008 decisions 4–6, ADR-009). A project is the
+// nearest ancestor of a live session's cwd holding a real `.10x` (findProjectRoot); the root is
+// the dedupe key, so sessions in different subfolders of one project share a row whose key stays
+// stable while they move. Roots are resolved when a cwd first appears (cached per cwd, no walk on
+// poll ticks) and again for every live cwd on hidden→visible. While an office window is visible, every
+// TENX_POLL_MS each 10x project's `.10x` and `state.json` are lstat'ed and the file is re-read
+// only when its signature (mtime, size, inode) changed; for an `ok` project `status.md` is
+// lstat'ed too and re-read on a change of its signature or of the active epic (US-003: story
+// board, `stories` undefined on any failure). Nothing touches the disk while hidden: visibility
+// is checked again before every lstat / read, so a check in flight when the last window hides
+// starts no further file access (integration QA F1); becoming visible refreshes at once. At most
+// TENX_PROJECTS_MAX projects are published (first-seen order), the rest only as a count
+// (`more`, security TX-EPIC-L1). Failures make a project `unknown` (one warn line per kind
+// per project, reset on recovery); an unexpected error disables the board for the run with one
+// log line. Logs and the model carry the project basename only, never a path. Electron-free.
+import { homedir } from 'node:os'
+import { basename } from 'node:path'
+import type { TenxBoard, TenxProject } from '../../shared/types'
+import { sanitizeDisplay } from '../ingest/schema'
+import { silentLogger, type Logger } from '../logger'
+import { NONE, parseState, parseStoryBoard, TENX_LIMITS, UNKNOWN_PHASE } from './parse'
+import {
+  readTenxState,
+  readTenxStatus,
+  statTenx,
+  statTenxStatus,
+  type TenxFileStat,
+  type TenxRead,
+  type TenxStat
+} from './read'
+import type { ProjectRef } from './registry'
+import { findProjectRoot } from './root'
+
+/** Poll interval while visible: 1.5 s + push coalescing stays under the 3 s criterion (AC2). */
+export const TENX_POLL_MS = 1_500
+
+/**
+ * Most projects published in the board (first-seen order); later ones are counted in `more`.
+ * Bounds the snapshot that rides on every state push (security TX-EPIC-L1): 16 projects with
+ * 40 max-length story rows each is under 100 KiB of JSON.
+ */
+export const TENX_PROJECTS_MAX = 16
+
+export const DISABLED_MESSAGE = 'tenx board disabled after error'
+
+/** File access used by the service (injectable for tests). */
+export interface TenxFs {
+  /** The project root of a session cwd (ADR-009), undefined when there is none. */
+  findRoot: (cwd: string) => Promise<string | undefined>
+  statTenx: (root: string) => Promise<TenxStat>
+  readState: (root: string) => Promise<TenxRead>
+  /**
+   * lstat / read of `.10x/status.md` (US-003). Optional so a test double without them simply has
+   * no story boards.
+   */
+  statStatus?: (root: string) => Promise<TenxFileStat>
+  readStatus?: (root: string) => Promise<TenxRead>
+}
+
+export const defaultTenxFs: TenxFs = {
+  findRoot: (cwd) => findProjectRoot(cwd, { home: homedir() }),
+  statTenx: (root) => statTenx(root),
+  readState: (root) => readTenxState(root),
+  statStatus: (root) => statTenxStatus(root),
+  readStatus: (root) => readTenxStatus(root)
+}
+
+export interface TenxTimers {
+  setTimeout: (callback: () => void, ms: number) => unknown
+  clearTimeout: (handle: unknown) => void
+}
+
+const defaultTimers: TenxTimers = {
+  setTimeout: (callback, ms) => {
+    const handle = setTimeout(callback, ms)
+    handle.unref?.()
+    return handle
+  },
+  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout)
+}
+
+export interface TenxBoardServiceOptions {
+  /** The live projects, oldest first (main: `registry.projects()`). */
+  projects: () => ProjectRef[]
+  logger?: Logger
+  fs?: TenxFs
+  timers?: TenxTimers
+  pollMs?: number
+}
+
+export interface TenxBoardService {
+  /** Any office window visible (from the push gate). Starts / stops polling; show refreshes. */
+  setVisible: (visible: boolean) => void
+  /**
+   * Re-syncs the project list (resolving the root of any new cwd) and, while visible, checks the
+   * projects. Resolves when done; never rejects. Call it when the registry's cwd set changed.
+   */
+  refreshNow: () => Promise<void>
+  /** The current model; undefined when no live session is in a 10x project (or disabled). */
+  board: () => TenxBoard | undefined
+  /** Called after the model changed; returns an unsubscribe. */
+  onChange: (listener: () => void) => () => void
+  /** Stops polling for good (quit). */
+  stop: () => void
+}
+
+interface Entry {
+  key: string
+  /** The project root (`.10x` lives here). */
+  root: string
+  /** Sanitised basename: the only part of the path that is shown or logged. */
+  project: string
+  /** `unchecked` until the first stat; `absent` = no `.10x` (not polled again until shown). */
+  presence: 'unchecked' | 'absent' | 'tenx'
+  /** Signature of the last `state.json` read; undefined → read on the next check. */
+  signature?: string
+  model?: TenxProject
+  /** Failure kinds already logged for this project (cleared when it recovers). */
+  logged: Set<string>
+  /** Signature of the last `status.md` look (with the epic it was parsed for). */
+  statusSignature?: string
+  /** Story rows from the last `status.md` read; undefined = story board unavailable. */
+  stories?: TenxProject['stories']
+  /** `status-*` kinds already logged (cleared when a status.md read succeeds). */
+  statusLogged: Set<string>
+  inFlight: boolean
+}
+
+const errorText = (error: unknown): string =>
+  error instanceof Error ? error.message.slice(0, 200) : String(error).slice(0, 200)
+
+export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBoardService {
+  const logger = options.logger ?? silentLogger
+  const fs = options.fs ?? defaultTenxFs
+  const timers = options.timers ?? defaultTimers
+  const pollMs = options.pollMs ?? TENX_POLL_MS
+  const listeners = new Set<() => void>()
+  /** By root: projects that stay keep their place, new ones are appended (first-seen order). */
+  let entries = new Map<string, Entry>()
+  /** Session cwd → its project root (null: none). Only live cwds are kept. */
+  const roots = new Map<string, string | null>()
+  let keyCounter = 0
+  let visible = false
+  let disabled = false
+  let stopped = false
+  let timer: unknown
+  let current: TenxBoard | undefined
+  let currentJson = ''
+  let running: Promise<void> | undefined
+  let queued: Promise<void> | undefined
+  let queuedRecheck = false
+
+  const notify = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        logger.error('tenx board listener failed', { message: errorText(error) })
+      }
+    }
+  }
+
+  const unknownModel = (entry: Entry): TenxProject => ({
+    key: entry.key,
+    project: entry.project,
+    status: 'unknown',
+    epic: NONE,
+    phase: UNKNOWN_PHASE,
+    phaseLabel: UNKNOWN_PHASE,
+    story: NONE
+  })
+
+  const fail = (entry: Entry, kind: string): void => {
+    entry.presence = 'tenx'
+    entry.model = unknownModel(entry)
+    if (entry.logged.has(kind)) return
+    entry.logged.add(kind)
+    logger.warn(`tenx board ${kind} for project ${entry.project}`)
+  }
+
+  async function resolveSafely(cwd: string): Promise<string | null> {
+    try {
+      return (await fs.findRoot(cwd)) ?? null
+    } catch (error) {
+      logger.debug('tenx board root lookup failed', { message: errorText(error) })
+      return null
+    }
+  }
+
+  /**
+   * Maps the registry's cwds to roots (walking only for cwds not cached yet, or for all of them
+   * when `reresolve`) and rebuilds the entries: roots that stay keep their entry (and key).
+   */
+  async function syncProjects(reresolve: boolean): Promise<void> {
+    const refs = options.projects()
+    const live = new Set(refs.map((ref) => ref.cwd))
+    for (const cwd of [...roots.keys()]) if (reresolve || !live.has(cwd)) roots.delete(cwd)
+    const todo = [...live].filter((cwd) => !roots.has(cwd))
+    const found = await Promise.all(todo.map(resolveSafely))
+    todo.forEach((cwd, i) => roots.set(cwd, found[i]!))
+    const liveRoots = new Set<string>()
+    for (const ref of refs) {
+      const root = roots.get(ref.cwd)
+      if (root) liveRoots.add(root)
+    }
+    const next = new Map<string, Entry>()
+    for (const [root, entry] of entries) if (liveRoots.has(root)) next.set(root, entry)
+    for (const root of liveRoots) {
+      if (next.has(root)) continue
+      next.set(root, {
+        key: `p${++keyCounter}`,
+        root,
+        project: sanitizeDisplay(basename(root), TENX_LIMITS.project) || NONE,
+        presence: 'unchecked',
+        logged: new Set(),
+        statusLogged: new Set(),
+        inFlight: false
+      })
+    }
+    entries = next
+  }
+
+  /**
+   * One project's look at its files. Returns early, leaving the entry as it was, as soon as no
+   * window is visible: no lstat / read starts after the last window hid (QA F1).
+   */
+  async function check(entry: Entry): Promise<void> {
+    if (!visible) return
+    const stat = await fs.statTenx(entry.root)
+    if (stat.kind === 'absent') {
+      entry.presence = 'absent'
+      entry.model = undefined
+      entry.signature = undefined
+      entry.logged.clear()
+      entry.statusSignature = undefined
+      entry.stories = undefined
+      entry.statusLogged.clear()
+      return
+    }
+    if (stat.kind === 'refused') {
+      entry.signature = undefined
+      return fail(entry, stat.reason)
+    }
+    const file = stat.state
+    if (file.kind !== 'file') {
+      entry.signature = undefined
+      return fail(entry, file.kind === 'error' ? 'stat-error' : `state ${file.kind}`)
+    }
+    const { mtimeMs, size, ino } = file.signature
+    const signature = `${mtimeMs}:${size}:${ino}`
+    if (signature === entry.signature && entry.model) {
+      if (entry.model.status !== 'ok') return
+      // A fresh object: the published board never changes under a listener.
+      const model = { ...entry.model }
+      await checkStatus(entry, model)
+      entry.model = model
+      return
+    }
+    if (!visible) return
+    const read = await fs.readState(entry.root)
+    if (read.kind === 'changed') {
+      // `.10x` was swapped around the read: drop the text, look again on the next tick.
+      entry.signature = undefined
+      return fail(entry, 'tenx-changed')
+    }
+    if (read.kind === 'missing') {
+      entry.signature = undefined
+      return fail(entry, 'state missing')
+    }
+    if (read.kind === 'refused') {
+      // A transient open/read error is retried on the next tick; a refused file waits for a change.
+      entry.signature =
+        read.reason === 'open-error' || read.reason === 'read-error' ? undefined : signature
+      return fail(entry, `state ${read.reason}`)
+    }
+    entry.signature = signature
+    const parsed = parseState(read.text)
+    if (!parsed.ok) return fail(entry, `state ${parsed.reason}`)
+    entry.presence = 'tenx'
+    entry.logged.clear()
+    const model: TenxProject = {
+      key: entry.key,
+      project: entry.project,
+      status: 'ok',
+      epic: parsed.epic,
+      phase: parsed.phase,
+      phaseLabel: parsed.phaseLabel,
+      story: parsed.story
+    }
+    if (parsed.paused) model.paused = { ...parsed.paused }
+    if (parsed.story !== NONE) model.activeStory = parsed.story
+    entry.model = model
+    await checkStatus(entry, model)
+  }
+
+  const statusFail = (entry: Entry, kind: string): void => {
+    entry.stories = undefined
+    if (entry.statusLogged.has(kind)) return
+    entry.statusLogged.add(kind)
+    logger.warn(`tenx board ${kind} for project ${entry.project}`)
+  }
+
+  /**
+   * The story board of an `ok` project (US-003): status.md is re-read when its signature or the
+   * active epic changed. Any failure leaves `stories` undefined (the row stays ok); refusals log
+   * one `status-<reason>` line per kind; a missing file or a file without a board is not logged.
+   */
+  async function checkStatus(entry: Entry, model: TenxProject): Promise<void> {
+    if (!fs.statStatus || !fs.readStatus) return
+    // Hidden meanwhile: keep the last story rows, look again on the next visible check.
+    if (!visible) return applyStories(entry, model)
+    const stat = await fs.statStatus(entry.root)
+    if (stat.kind !== 'file') {
+      entry.statusSignature = undefined
+      if (stat.kind === 'missing') entry.stories = undefined
+      else statusFail(entry, stat.kind === 'error' ? 'status-stat-error' : `status-${stat.kind}`)
+      return applyStories(entry, model)
+    }
+    const { mtimeMs, size, ino } = stat.signature
+    const signature = `${mtimeMs}:${size}:${ino}:${model.epic}`
+    if (signature !== entry.statusSignature && visible) {
+      const read = await fs.readStatus(entry.root)
+      if (read.kind === 'text') {
+        entry.statusSignature = signature
+        entry.statusLogged.clear()
+        entry.stories = parseStoryBoard(read.text, model.epic)
+      } else if (read.kind === 'missing') {
+        entry.statusSignature = undefined
+        entry.stories = undefined
+      } else if (read.kind === 'changed') {
+        entry.statusSignature = undefined
+        statusFail(entry, 'status-changed')
+      } else {
+        // A transient open/read error is retried next tick; a refused file waits for a change.
+        entry.statusSignature =
+          read.reason === 'open-error' || read.reason === 'read-error' ? undefined : signature
+        statusFail(entry, `status-${read.reason}`)
+      }
+    }
+    applyStories(entry, model)
+  }
+
+  const applyStories = (entry: Entry, model: TenxProject): void => {
+    if (entry.stories) model.stories = entry.stories.map((row) => ({ ...row }))
+    else delete model.stories
+  }
+
+  async function checkSafely(entry: Entry): Promise<void> {
+    if (entry.inFlight) return
+    entry.inFlight = true
+    try {
+      await check(entry)
+    } catch (error) {
+      // fs helpers never throw; anything here is unexpected but stays this project's problem.
+      entry.signature = undefined
+      fail(entry, 'error')
+      logger.debug('tenx board check failed', { message: errorText(error) })
+    } finally {
+      entry.inFlight = false
+    }
+  }
+
+  const buildBoard = (): TenxBoard | undefined => {
+    const projects: TenxProject[] = []
+    let more = 0
+    for (const entry of entries.values()) {
+      if (!entry.model) continue
+      if (projects.length < TENX_PROJECTS_MAX) projects.push(entry.model)
+      else more++
+    }
+    if (projects.length === 0) return undefined
+    return more > 0 ? { projects, more } : { projects }
+  }
+
+  const publish = (): void => {
+    const next = disabled ? undefined : buildBoard()
+    const json = next === undefined ? '' : JSON.stringify(next)
+    if (json === currentJson) return
+    current = next
+    currentJson = json
+    notify()
+  }
+
+  const disable = (error: unknown): void => {
+    if (disabled) return
+    disabled = true
+    if (timer !== undefined) timers.clearTimeout(timer)
+    timer = undefined
+    logger.error(DISABLED_MESSAGE, { message: errorText(error) })
+    publish()
+  }
+
+  async function runOnce(recheckAbsent: boolean): Promise<void> {
+    try {
+      // On show every live cwd's root is looked up again (a `.10x` created or removed meanwhile).
+      await syncProjects(recheckAbsent && visible)
+      // Hidden: list changes only (a project that left disappears; a new cwd's root is looked
+      // up once); `.10x` / `state.json` are never stat'ed or read.
+      if (visible) {
+        const due = [...entries.values()].filter(
+          (entry) => entry.presence !== 'absent' || recheckAbsent
+        )
+        await Promise.all(due.map(checkSafely))
+        // The project set may have changed while the stats were in flight.
+        await syncProjects(false)
+      }
+      publish()
+    } catch (error) {
+      disable(error)
+    }
+  }
+
+  function refresh(recheckAbsent: boolean): Promise<void> {
+    if (disabled || stopped) return Promise.resolve()
+    if (!running) {
+      running = runOnce(recheckAbsent).finally(() => {
+        running = undefined
+      })
+      return running
+    }
+    queuedRecheck ||= recheckAbsent
+    queued ??= running.then(() => {
+      queued = undefined
+      const recheck = queuedRecheck
+      queuedRecheck = false
+      return refresh(recheck)
+    })
+    return queued
+  }
+
+  const schedule = (): void => {
+    if (timer !== undefined || !visible || disabled || stopped) return
+    timer = timers.setTimeout(() => {
+      timer = undefined
+      // A tick that finds the previous one still running (slow volume) is skipped.
+      const work = running ? Promise.resolve() : refresh(false)
+      void work.finally(schedule)
+    }, pollMs)
+  }
+
+  return {
+    setVisible(next) {
+      if (next === visible) return
+      visible = next
+      if (!visible) {
+        if (timer !== undefined) timers.clearTimeout(timer)
+        timer = undefined
+        return
+      }
+      // On show, at once (no poll wait): roots are resolved again and every project is checked;
+      // a changed board is re-pushed as soon as this completes (QA F4).
+      void refresh(true)
+      schedule()
+    },
+    refreshNow: () => refresh(false),
+    board: () => current,
+    onChange(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    stop() {
+      stopped = true
+      if (timer !== undefined) timers.clearTimeout(timer)
+      timer = undefined
+    }
+  }
+}

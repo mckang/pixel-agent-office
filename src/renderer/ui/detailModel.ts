@@ -6,7 +6,7 @@ import { currentActivity, MAIN_AGENT_ID, type OfficeState } from '../../shared/t
 import { sanitizeLabel } from '../engine/text'
 import { EMPTY_CELL, HIDDEN_TARGET } from './debugLogModel'
 import type { RecentTool } from './recentTools'
-import type { Selection } from './selection'
+import type { AgentSelection } from './selection'
 import { formatAge as formatAgo } from './sessionsModel'
 
 export { HIDDEN_TARGET }
@@ -84,7 +84,7 @@ export interface DetailOptions {
  */
 export function detailModel(
   state: Pick<OfficeState, 'sessions'>,
-  selection: Selection,
+  selection: AgentSelection,
   now: number,
   recent: readonly RecentTool[],
   options: DetailOptions = {}

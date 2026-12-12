@@ -1,0 +1,5 @@
+## Story Board — tenx-board
+| Story | Title | Status |
+|---|---|---|
+| US-001 | Windows line endings | done |
+| US-002 | Second row | todo |

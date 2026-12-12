@@ -1,0 +1,9 @@
+# Status
+
+## Story Board — tenx-board
+Stories are being written; no table yet.
+
+## Notes
+| Story | Title | Status |
+|---|---|---|
+| US-099 | Belongs to another section | todo |

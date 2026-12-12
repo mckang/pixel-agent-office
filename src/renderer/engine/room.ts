@@ -14,6 +14,10 @@ import {
   ROWS,
   TILE,
   TOP_WALL_ROWS,
+  WALL_CLOCK,
+  WALL_WINDOW_XS,
+  WALL_WINDOW_Y,
+  WHITEBOARD_RECT,
   WORLD_HEIGHT,
   WORLD_WIDTH,
   isWall,
@@ -34,6 +38,7 @@ import {
   SOFA,
   SURFACE,
   WATER_COOLER,
+  WHITEBOARD_BLANK,
   WINDOW,
   bookshelf,
   floorTile,
@@ -200,10 +205,15 @@ function paintDoor(buffer: PixelBuffer): void {
   fillRect(buffer, x + w + 2, y, 1, TILE, PALETTE.k)
 }
 
+/**
+ * Windows, clock and the blank whiteboard (tenx-board US-001: the board is furniture, always on
+ * the wall; rows and phase chips are drawn over it by the world renderer when a 10x project is
+ * live).
+ */
 function paintWallDecor(buffer: PixelBuffer): void {
-  blit(buffer, WINDOW, 10 * TILE, 6)
-  blit(buffer, WINDOW, 17 * TILE, 6)
-  blit(buffer, CLOCK, 14 * TILE + 11, 8)
+  for (const x of WALL_WINDOW_XS) blit(buffer, WINDOW, x, WALL_WINDOW_Y)
+  blit(buffer, CLOCK, WALL_CLOCK.x, WALL_CLOCK.y)
+  blit(buffer, WHITEBOARD_BLANK, WHITEBOARD_RECT.x, WHITEBOARD_RECT.y)
 }
 
 function paintBookshelfAndRack(buffer: PixelBuffer): void {

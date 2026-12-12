@@ -1,0 +1,26 @@
+# Status — pixel
+
+**Active epic:** tenx-board · **Phase:** 4 (build) · **Active story:** US-003
+
+## Story Board — tenx-board
+| Story | Title | Priority | Size | Status | QA | E2E | Security |
+|-------|-------|----------|------|--------|----|-----|----------|
+| US-001 | Whiteboard shows a 10x project's phase | Must | M | done | PASS (r1) | at integration | PASS (r1) |
+| US-002 | Several projects on the board | Must | S | done | PASS | at integration | n/a |
+| US-003 | Board detail with the story board | Must | S | in-progress | | | flagged |
+| US-004 | 10x role badges on subagents | Must | S | todo | | | n/a |
+
+## Story Board — office-life (Done)
+| Story | Title | Priority | Size | Status | QA | E2E | Security |
+|-------|-------|----------|------|--------|----|-----|----------|
+| US-001 | Ambient tick + partial redraws (CPU budget) | Must | M | done | PASS_WITH_ISSUES | at integration (@perf) | n/a |
+| US-002 | Lounge corner | Must | S | done | PASS_WITH_ISSUES | at integration | n/a |
+
+## Story Board — glanceability (Done)
+| Story | Title | Priority | Status | QA | E2E | Security |
+|-------|-------|----------|--------|----|-----|----------|
+| US-001 | Approval cue | Must | done | PASS | in QA | n/a | | | |
+| US-005 | Detail panel | Must | done | PASS | at integration | n/a |
+
+## Recent activity
+- 2026-12-12 US-002 committed

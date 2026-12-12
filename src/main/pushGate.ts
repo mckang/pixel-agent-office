@@ -42,6 +42,11 @@ export interface PushGateOptions<S> {
   snapshot: () => S
   /** Called when a target missed more events while hidden than the buffer still holds. */
   onGap?: (dropped: number) => void
+  /**
+   * Called when "any target visible" flips (tenx-board US-001: the board polls only while a
+   * window is visible). On show it runs after that target got its snapshot.
+   */
+  onVisibleChange?: (anyVisible: boolean) => void
 }
 
 interface Entry<S, E> {
@@ -56,11 +61,22 @@ interface Entry<S, E> {
 export function createPushGate<S, E>({
   bufferSize,
   snapshot,
-  onGap
+  onGap,
+  onVisibleChange
 }: PushGateOptions<S>): PushGate<S, E> {
   const recent = new RingBuffer<{ seq: number; event: E }>(bufferSize)
   const entries = new Set<Entry<S, E>>()
   let lastSeq = 0
+  let anyVisible = false
+
+  /** Reports a flip of "any tracked target visible". */
+  function visibilityChanged(): void {
+    let next = false
+    for (const entry of entries) if (entry.visible) next = true
+    if (next === anyVisible) return
+    anyVisible = next
+    onVisibleChange?.(next)
+  }
 
   /** Sends the buffered events newer than `entry.delivered`, oldest first. */
   function replay(entry: Entry<S, E>): void {
@@ -75,13 +91,16 @@ export function createPushGate<S, E>({
     add(target, visible) {
       const entry: Entry<S, E> = { target, visible, ready: false, delivered: lastSeq }
       entries.add(entry)
+      visibilityChanged()
       return {
         setVisible(next) {
           if (next === entry.visible || !entries.has(entry)) return
           entry.visible = next
-          if (!next || !entry.target.trusted()) return
-          entry.target.sendState(snapshot())
-          if (entry.ready) replay(entry)
+          if (next && entry.target.trusted()) {
+            entry.target.sendState(snapshot())
+            if (entry.ready) replay(entry)
+          }
+          visibilityChanged()
         },
         navigated() {
           entry.ready = false
@@ -95,6 +114,7 @@ export function createPushGate<S, E>({
         },
         dispose() {
           entries.delete(entry)
+          visibilityChanged()
         }
       }
     },

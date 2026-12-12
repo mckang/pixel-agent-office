@@ -17,6 +17,7 @@ import {
   type Sprite
 } from './sprites'
 import type { AmbientSettings } from './ambient'
+import type { BoardProbe } from './board'
 import type { Bubble } from './bubbles'
 import type { Label, OverlayView } from './render/overlay'
 import type { Character } from './sim'
@@ -163,6 +164,13 @@ export interface SceneSummary {
      * out, lingering and walking back (`coffee`, `cooler`, `sofa`, `wander`, `chat` (US-004)).
      */
     routine: string
+    /**
+     * 10x role of the subagent from its type (tenx-board US-004: `sde`, `dba`, `qa-engineer`,
+     * `e2e-tester`, `security-engineer`, `sre`), or null (main agent, any other type).
+     */
+    role: string | null
+    /** The role tag drawn in the last world draw (text and world px box), or null. */
+    tag: { text: string; x: number; y: number; w: number; h: number } | null
   }[]
   labels: Label[]
   /**
@@ -190,6 +198,12 @@ export interface SceneSummary {
    * (counts only).
    */
   effects: { particles: number; glows: number }
+  /**
+   * The whiteboard rows shown (tenx-board US-001; the `+N` row excluded), the hidden count and
+   * the texts drawn (US-002): display strings only, never a path. null when no live session is in a 10x project (blank board) or the board is
+   * off after an error.
+   */
+  board: BoardProbe | null
 }
 
 /** Static layout facts; read by E2E through the world canvas property `pixelOfficeLayout`. */

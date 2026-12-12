@@ -14,6 +14,7 @@ import type {
 import type { ResponseInfo, Transport } from './counters'
 import { parseEventBody } from './ingest/parse'
 import { toIngestEvent } from './ingest/schema'
+import { extractCwd } from './tenx/cwd'
 import { silentLogger, type Logger } from './logger'
 
 export const MAX_BODY_BYTES = 256 * 1024
@@ -46,6 +47,12 @@ export interface EventServerOptions {
   version: string
   /** Called once per accepted (validated) event, after the 202 response is sent. */
   onEvent: (event: IngestEvent) => void
+  /**
+   * Called just before `onEvent` with the payload's validated, normalised cwd (`extractCwd`)
+   * when it has one, for the main-only 10x registry (tenx-board, ADR-008). The cwd is never
+   * part of the event.
+   */
+  onCwd?: (event: IngestEvent, cwd: string) => void
   /** Called once per finished response (ingest counters, US-007 AC2). */
   onResponse?: (info: ResponseInfo) => void
   /** Clock for `IngestEvent.receivedAt`; defaults to Date.now. */
@@ -176,7 +183,14 @@ export function createEventServer(options: EventServerOptions): EventServer {
         const result = toIngestEvent(parsed.value, now())
         if (!result.ok) return sendError(res, 400, result.error)
         const event = result.event
+        const cwd = extractCwd(parsed.value)
         sendJson(res, 202, { accepted: true })
+        // The 10x registry must never stand between an event and the bus (ADR-008 decision 6).
+        try {
+          if (cwd !== undefined) options.onCwd?.(event, cwd)
+        } catch (error) {
+          logger.error('cwd handler failed', { message: errorMessage(error) })
+        }
         try {
           options.onEvent(event)
         } catch (error) {

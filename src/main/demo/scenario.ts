@@ -14,6 +14,7 @@
 import type { IngestEvent } from '../../shared/types'
 import { parseEventBody } from '../ingest/parse'
 import { toIngestEvent } from '../ingest/schema'
+import { extractCwd } from '../tenx/cwd'
 
 export const DEMO_SEED = 20261205
 /** Setup (sessions start, subagents spawn) before the first cycle. */
@@ -407,6 +408,8 @@ export interface DemoTimers {
 export interface DemoOptions {
   /** Receives each validated event (main: `bus.emit('event', …)`). */
   emit: (event: IngestEvent) => void
+  /** Like the server's `onCwd`: the payload's validated cwd, just before `emit` (tenx-board). */
+  onCwd?: (event: IngestEvent, cwd: string) => void
   /** Called if a scripted payload is ever refused by the schema (a bug). */
   onInvalid?: (error: string) => void
   seed?: number
@@ -463,8 +466,15 @@ export function startDemoScenario(options: DemoOptions): DemoScenario {
       if (next.at > elapsed) break
       queue.shift()
       const result = toDemoEvent(next.payload, now())
-      if (result.ok) options.emit(result.event)
-      else options.onInvalid?.(result.error)
+      if (result.ok) {
+        const cwd = extractCwd(next.payload)
+        try {
+          if (cwd !== undefined) options.onCwd?.(result.event, cwd)
+        } catch {
+          // The 10x registry never stands between an event and the bus.
+        }
+        options.emit(result.event)
+      } else options.onInvalid?.(result.error)
     }
     if (stopped) return
     timer = timers.setTimeout(run, Math.max(0, queue[0]!.at - (now() - start)))

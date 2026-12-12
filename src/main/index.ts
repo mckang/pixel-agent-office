@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import {
   INSTRUMENT_ARG_PREFIX,
   VERSION_ARG_PREFIX,
+  type IngestEvent,
   type OfficeState,
   type ServerStatus,
   type TokenRegenReason
@@ -43,6 +44,9 @@ import { isAllowedNavigation, loopbackDevServerUrl } from './security'
 import { combineStatus, createEventServer, type EventServer } from './server'
 import { prepareSocketPath } from './socketPath'
 import { createStateStore, STATE_PUSH_INTERVAL_MS } from './state/store'
+import { createSessionCwdRegistry } from './tenx/registry'
+import { createTenxBoardService } from './tenx/service'
+import { wireTenxRegistry } from './tenx/wiring'
 import { loadToken, TOKEN_FILE_NAME, TokenPathError } from './token'
 import { createTrayController, type TrayAction, type TrayController } from './tray'
 import { createElectronTrayView, type ElectronTrayView, type TrayProbe } from './trayView'
@@ -256,7 +260,8 @@ function createWindow(
 async function startEventServer(
   bus: EventBus,
   counters: IngestCounters,
-  onTokenRegenerated: (reason: TokenRegenReason) => void
+  onTokenRegenerated: (reason: TokenRegenReason) => void,
+  noteCwd: (event: IngestEvent, cwd: string) => void
 ): Promise<{
   server?: EventServer
   status: ServerStatus
@@ -313,6 +318,7 @@ async function startEventServer(
     socketPath: socketError ? undefined : socket.path,
     token,
     version: app.getVersion(),
+    onCwd: noteCwd,
     onEvent: (event) => bus.emit('event', event),
     onResponse: counters.record,
     logger: createLogger({ scope: 'server', file: logFile })
@@ -564,10 +570,25 @@ async function main(): Promise<void> {
   })
   bus.on('event', (event) => stateStore.apply(event))
   stateStore.start()
+  // 10x whiteboard (tenx-board US-001, ADR-008): session cwds stay in this main-only registry;
+  // the board service polls `<cwd>/.10x/state.json` only while a window is visible.
+  const tenxRegistry = createSessionCwdRegistry()
+  const tenx = createTenxBoardService({
+    projects: () => tenxRegistry.projects(),
+    logger: createLogger({ scope: 'tenx', file: logFile })
+  })
+  app.on('before-quit', () => tenx.stop())
+  // Ended, evicted and expired sessions all leave the store's keys: the registry follows.
+  const noteCwd = wireTenxRegistry({
+    registry: tenxRegistry,
+    service: tenx,
+    subscribe: (listener) => stateStore.subscribe(listener)
+  })
   if (instrumentation.demo) {
     // Scripted events through the same schema → bus → store path as live hooks (US-006 AC1).
     logger.info('demo scenario enabled')
     const demo = startDemoScenario({
+      onCwd: noteCwd,
       emit: (event) => bus.emit('event', event),
       onInvalid: (error) => logger.warn('demo event refused', { error })
     })
@@ -631,8 +652,11 @@ async function main(): Promise<void> {
         : `Development build: install hooks from the packaged app (or set ${SETTINGS_PATH_ENV}).`,
     logger: createLogger({ scope: 'hooks', file: logFile })
   })
-  const started = startEventServer(bus, counters, (reason) =>
-    hooks.noteTokenRegenerated(reason)
+  const started = startEventServer(
+    bus,
+    counters,
+    (reason) => hooks.noteTokenRegenerated(reason),
+    noteCwd
   ).then(({ server, status: next }) => {
     if (server) stopServerOnQuit(server)
     const merged = withRenderer(next)
@@ -650,7 +674,8 @@ async function main(): Promise<void> {
     state: stateStore,
     counters,
     prefs,
-    mutes
+    mutes,
+    tenx
   })
 
   openWindow()
