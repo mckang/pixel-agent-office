@@ -27,6 +27,12 @@
 //                      (joined by "; "), exit 0. FAKE_CLAUDE_PERMISSION_TOOL (default Bash) and
 //                      FAKE_CLAUDE_PERMISSION_INPUT (JSON, default {"command":"ls -la"}) shape the
 //                      payload; FAKE_CLAUDE_PERMISSION_PAYLOAD (JSON) replaces it entirely.
+//                      FAKE_CLAUDE_PERMISSION_GATE_DIR=<dir> (INT-1, sec CC-US003-L4): before
+//                      asking, waits for `<dir>/<runId>.ask` (ask as above) or
+//                      `<dir>/<runId>.churn`: first FAKE_CLAUDE_CHURN_CYCLES (default 8) requests
+//                      that are each dropped after FAKE_CLAUDE_CHURN_MS (default 300 ms) by
+//                      killing the hook's process group (the app cancels them, the card goes
+//                      away), 150 ms apart, then asks as above. Dropped requests are not recorded.
 // FAKE_CLAUDE_SESSION_ID sets the session id (`per-run`: derived from the pid);
 // FAKE_CLAUDE_DELAY_MS spaces the messages.
 // FAKE_CLAUDE_RECORD=<file> writes {argv, cwd, runId, prompt, pid, childPid?} there as JSON;
@@ -163,12 +169,63 @@ const runPermissionHook = (hook, index) =>
     child.stdin.end(permissionPayload(index))
   })
 
+/** The hook's process group, while a churned request is held (killed on exit too). */
+let churning
+process.on('exit', () => {
+  if (churning) {
+    try {
+      process.kill(-churning, 'SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+})
+
+/** One request dropped mid-wait: the hook (and its curl) is killed after `holdMs`. */
+const churnOnce = async (hook, index, holdMs) => {
+  if (!hook || typeof hook.command !== 'string') return
+  const child = spawn('/bin/sh', ['-c', hook.command], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+    detached: true
+  })
+  churning = child.pid
+  child.stdin.on('error', () => undefined)
+  child.stdin.end(permissionPayload(index))
+  const closed = new Promise((resolve) => child.on('close', resolve))
+  await sleep(holdMs)
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    // already gone
+  }
+  await closed
+  churning = undefined
+}
+
+/** FAKE_CLAUDE_PERMISSION_GATE_DIR: waits for this run's `.ask` / `.churn` file, churns if asked. */
+const permissionGate = async (hook) => {
+  const dir = env.FAKE_CLAUDE_PERMISSION_GATE_DIR
+  const runId = env.PIXEL_OFFICE_RUN_ID
+  if (!dir || !runId) return
+  const ask = join(dir, `${runId}.ask`)
+  const churn = join(dir, `${runId}.churn`)
+  while (!existsSync(ask) && !existsSync(churn)) await sleep(50)
+  if (!existsSync(churn)) return
+  const cycles = Math.max(1, Number(env.FAKE_CLAUDE_CHURN_CYCLES ?? 8) || 8)
+  const holdMs = Math.max(50, Number(env.FAKE_CLAUDE_CHURN_MS ?? 300) || 300)
+  for (let i = 0; i < cycles; i++) {
+    await churnOnce(hook, 100 + i, holdMs)
+    await sleep(150)
+  }
+}
+
 async function main() {
   switch (scenario) {
     case 'permission': {
       record()
       await init()
       const hook = settingsHook()
+      await permissionGate(hook)
       const count = Math.max(1, Number(env.FAKE_CLAUDE_PERMISSION_COUNT ?? 1) || 1)
       const decisions = await Promise.all(
         Array.from({ length: count }, (_, i) => runPermissionHook(hook, i))

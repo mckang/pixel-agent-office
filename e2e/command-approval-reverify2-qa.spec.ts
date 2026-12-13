@@ -4,6 +4,8 @@
 // - sec L2 in the Command panel: answering one panel card disarms the other panel card at once;
 //   a click on its Allow and Enter inside the re-arm delay never answer it.
 // - sec L2 across placements: answering an office card disarms a panel card at once.
+//   INT-1 (sec L3/L4, per-card arming): a card re-arms only when its own rect changes, so a panel
+//   card that did not move stays armed; Enter after the office card went away answers nothing.
 // - Usability: a card whose character walks in arms only once the character stands still, then
 //   stays armed while the run waits (ambient life on), and can be answered.
 // - QA RV-1 wiring (index.ts): window hidden, the CLI's own prompt after the run's request, the
@@ -16,6 +18,7 @@ import { expect, test, type ElectronApplication, type Locator, type Page } from 
 import { MAX_CONCURRENT_RUNS, type PixelOfficeApi, type RunView } from '../src/shared/types'
 import type { TrayProbe } from '../src/main/trayView'
 import {
+  clickCardButton,
   launchApp,
   listeningStatus,
   NO_BREAKS,
@@ -286,7 +289,7 @@ test('QA L2 panel: answering one panel card disarms the other at once; a click a
   await window.waitForTimeout(1_000)
   expect((await runs(window)).find((r) => r.id === otherRun)?.pending ?? []).toHaveLength(1)
   await expect(b).toHaveAttribute('data-armed', 'true')
-  await b.getByRole('button', { name: 'Deny' }).click()
+  await clickCardButton(b, 'Deny')
   expect(await decisionsOf(firstRun)).toEqual([
     { behavior: 'deny', message: 'Denied in Pixel Office' }
   ])
@@ -295,7 +298,7 @@ test('QA L2 panel: answering one panel card disarms the other at once; a click a
   ])
 })
 
-test('QA L2 across placements: answering an office card disarms a panel card at once', async () => {
+test('QA L2 across placements (INT-1): answering an office card leaves a panel card that did not move armed, and Enter answers nothing', async () => {
   const window = await start({ FAKE_CLAUDE_SESSION_ID: 'per-run' }, TERMINAL_SESSION)
   const list = await twoPendingRuns(window)
   const [officeRun, panelRun] = list
@@ -314,6 +317,7 @@ test('QA L2 across placements: answering an office card disarms a panel card at 
   await expect(office).toHaveAttribute('data-armed', 'true')
   await expect(panel).toHaveAttribute('data-armed', 'true')
   await recordPresses(window)
+  const before = await panel.boundingBox()
   // The open drawer may lie over the office card: answer it by keyboard (Allow focused + Enter).
   await office.getByRole('button', { name: 'Allow' }).focus()
   await window.keyboard.press('Enter')
@@ -322,18 +326,21 @@ test('QA L2 across placements: answering an office card disarms a panel card at 
     officeRun!.id,
     { polling: 'raf' }
   )
-  expect(await panel.getAttribute('data-armed')).toBe('false')
-  const allow = await centre(panel.getByRole('button', { name: 'Allow' }))
-  await window.mouse.click(allow.x, allow.y)
+  // Per-card arming (INT-1): the panel card is disarmed only if it moved (its row below the
+  // office run's row lost the "see its character" note); one that did not move stays armed
+  // (sec L4: another card going away elsewhere never disarms it).
+  const panelBox = await panel.boundingBox()
+  const moved = JSON.stringify(panelBox) !== JSON.stringify(before)
+  test.info().annotations.push({ type: 'panel-card-moved', description: String(moved) })
+  expect(await panel.getAttribute('data-armed')).toBe(moved ? 'false' : 'true')
+  // The focus left with the office card: Enter reaches no card.
   await window.keyboard.press('Enter')
   const requestP = await panel.getAttribute('data-request-id')
-  for (const p of (await presses(window)).filter((q) => q.request === requestP)) {
-    expect(p.armed, JSON.stringify(p)).toBe('false')
-  }
+  expect((await presses(window)).filter((q) => q.request === requestP)).toEqual([])
   await window.waitForTimeout(1_000)
   expect((await runs(window)).find((r) => r.id === panelRun!.id)?.pending ?? []).toHaveLength(1)
   await expect(panel).toHaveAttribute('data-armed', 'true')
-  await panel.getByRole('button', { name: 'Deny' }).click()
+  await clickCardButton(panel, 'Deny')
   expect(await decisionsOf(officeRun!.id)).toEqual([{ behavior: 'allow' }])
   expect(await decisionsOf(panelRun!.id)).toEqual([
     { behavior: 'deny', message: 'Denied in Pixel Office' }

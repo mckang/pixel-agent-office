@@ -15,13 +15,16 @@
 // by real path. A remembered entry that went stale (missing, not a directory, now refused, owner
 // changed, moved or replaced) is dropped from the list and pruned from the prefs; only its reason
 // is logged. The first Run in a chosen folder still asks for trust (ADR-011 decision 4).
+// A chosen folder whose real path the prefs cannot store (a control character such as a newline,
+// legal in macOS names, or over the 1024-byte path bound) is refused as `unsupported` rather
+// than kept unstored (INT-1, QA-F1).
 import { realpathSync, statSync, type Stats } from 'node:fs'
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
 import { basename, dirname, sep } from 'node:path'
 import type { ProjectChooseRefusal, ProjectChooseResult, ProjectOption } from '../shared/types'
 import { sanitizeDisplay, LIMITS } from './ingest/schema'
 import { silentLogger, type Logger } from './logger'
-import { REMEMBERED_FOLDERS_MAX, type RememberedFolder } from './prefs'
+import { REMEMBERED_FOLDERS_MAX, storablePath, type RememberedFolder } from './prefs'
 import type { ProjectResolution, ProjectResolver } from './runs/manager'
 import type { FolderIdentity, TrustStore } from './runs/trust'
 
@@ -167,7 +170,8 @@ export const CHOOSE_MESSAGES: Readonly<Record<ProjectChooseRefusal, string>> = O
   system: 'System folders can’t be used.',
   missing: 'That folder doesn’t exist.',
   'not-directory': 'That is not a folder.',
-  'not-owned': NOT_OWNED_MESSAGE
+  'not-owned': NOT_OWNED_MESSAGE,
+  unsupported: 'Folder name not supported.'
 })
 
 /** Why a folder may not host a run (the subset of refusals `usable` reports). */
@@ -284,6 +288,9 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
   let keyByPath = new Map<string, string>()
   let pathByKey = new Map<string, Listed>()
   let counter = 0
+  /** Listings started / the newest one whose keys are published (INT-1, QA-F2). */
+  let listing = 0
+  let published = 0
 
   /**
    * The real path a run may use (with its dev/ino), `not-owned` for another user's folder, or
@@ -320,8 +327,24 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
     if (next.length !== now.length) remembered.save(next)
   }
 
-  /** Remembers `folder` as the most recent pick (one entry per real path, capped). */
-  const remember = (folder: FolderIdentity): void => {
+  /** Stale remembered entries (with their reason) among `entries`. */
+  const staleOf = async (
+    entries: readonly RememberedFolder[]
+  ): Promise<{ entry: RememberedFolder; reason: StaleReason }[]> => {
+    const stale: { entry: RememberedFolder; reason: StaleReason }[] = []
+    for (const entry of entries) {
+      const reason = staleReasonOf(entry, await usable(entry.path))
+      if (reason) stale.push({ entry, reason })
+    }
+    return stale
+  }
+
+  /**
+   * Remembers `folder` as the most recent pick (one entry per real path, capped). Stale entries
+   * are pruned first, so they never take a cap slot from a valid pick (INT-1, QA-F3).
+   */
+  const remember = async (folder: FolderIdentity): Promise<void> => {
+    prune(await staleOf([...(remembered.load() ?? [])]))
     const others = (remembered.load() ?? []).filter(
       (entry) => fold(entry.path) !== fold(folder.path)
     )
@@ -364,8 +387,14 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
     return folder
   }
 
-  /** Lists remembered picks (most recent first), then session folders; keys stay stable. */
+  /**
+   * Lists remembered picks (most recent first), then session folders; keys stay stable. A
+   * listing that finishes after a later-started one (it read the storage before a pick was
+   * remembered) still returns its list but leaves the later listing's keys in place (INT-1,
+   * QA-F2).
+   */
   const listAll = async (): Promise<ProjectOption[]> => {
+    const generation = ++listing
     const seen = new Set<string>()
     const found: Listed[] = []
     const stale: { entry: RememberedFolder; reason: StaleReason }[] = []
@@ -405,8 +434,11 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       nextPathByKey.set(key, entry)
       return { key, name: names[i]! }
     })
-    keyByPath = nextKeyByPath
-    pathByKey = nextPathByKey
+    if (generation > published) {
+      published = generation
+      keyByPath = nextKeyByPath
+      pathByKey = nextPathByKey
+    }
     return listed
   }
 
@@ -455,7 +487,11 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
           logger.info('chosen folder refused', { reason })
           return refused(reason)
         }
-        remember(folder)
+        if (!storablePath(folder.path)) {
+          logger.info('chosen folder refused', { reason: 'unsupported' })
+          return refused('unsupported')
+        }
+        await remember(folder)
         const listed = await listAll()
         const key = keyByPath.get(folder.path)
         const option = key === undefined ? undefined : listed.find((entry) => entry.key === key)

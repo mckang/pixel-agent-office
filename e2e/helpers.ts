@@ -10,6 +10,7 @@ import {
   _electron as electron,
   expect,
   type ElectronApplication,
+  type Locator,
   type Page
 } from '@playwright/test'
 import {
@@ -250,6 +251,27 @@ export async function openDrawer(window: Page): Promise<void> {
   const toggle = window.getByRole('button', { name: 'Toggle panels' })
   if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click()
   await expect(window.getByRole('complementary', { name: 'Panels' })).toBeVisible()
+}
+
+/**
+ * Clicks an approval card's button once the card is in view and armed (command-center INT-1).
+ * A card re-arms whenever its own on-screen rect changes, scrolling included, so Playwright's
+ * own scroll-into-view right before a click would land inside the re-arm delay: scroll first,
+ * let the scroll event reach the card (two frames), wait until it is armed again, then click.
+ */
+export async function clickCardButton(card: Locator, name: 'Allow' | 'Deny'): Promise<void> {
+  const button = card.getByRole('button', { name, exact: true })
+  await button.scrollIntoViewIfNeeded()
+  await card
+    .page()
+    .evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+        )
+    )
+  await expect(card).toHaveAttribute('data-armed', 'true')
+  await button.click()
 }
 
 /**

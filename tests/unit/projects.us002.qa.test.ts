@@ -172,10 +172,10 @@ describe('QA: prefs-backed storage', () => {
     expect((await second.list()).map((entry) => entry.name)).toEqual(['~/…/app'])
   })
 
-  // A folder name with a newline is legal on macOS but refused by the prefs (no Cc). The pick
-  // then cannot be stored, and choose answers "That folder doesn't exist." — wrong reason for a
-  // folder the user just selected. Expected: added for this run, or a refusal that says why.
-  it.fails('QA-F1: a folder named with a newline is not reported as missing', async () => {
+  // A folder name with a newline is legal on macOS but refused by the prefs (no Cc). INT-1:
+  // choose refuses it with a fixed reason that says why ("Folder name not supported."), never
+  // "That folder doesn't exist.", and stores nothing.
+  it('QA-F1: a folder named with a newline is not reported as missing', async () => {
     const odd = join(home, 'work', 'line\nbreak')
     mkdirSync(odd)
     const dir = join(base, 'userData')
@@ -183,14 +183,21 @@ describe('QA: prefs-backed storage', () => {
     const projects = make({ remembered: prefsBacked(dir) })
     const result = await projects.choose(pickOf(odd))
     expect(result.ok || result.reason !== 'missing').toBe(true)
+    expect(result).toEqual({
+      ok: false,
+      reason: 'unsupported',
+      message: 'Folder name not supported.'
+    })
+    expect(await projects.list()).toEqual([])
+    expect(createPrefsStore({ dir }).get().commandProjects ?? []).toEqual([])
   })
 })
 
 describe('QA: concurrency', () => {
   // A listing started before the pick was remembered but finishing after choose's own listing
-  // overwrites main's key map without the chosen folder; the key returned to the renderer then
-  // no longer resolves and the follow-up list gives the folder a new key (selection lost).
-  it.fails('QA-F2: a list() racing choose does not lose the chosen key', async () => {
+  // must not overwrite main's key map without the chosen folder (INT-1: only a listing newer
+  // than the last published one publishes its keys).
+  it('QA-F2: a list() racing choose does not lose the chosen key', async () => {
     let gate: () => void = () => undefined
     let slow = false
     const fsp = await import('node:fs/promises')
@@ -220,24 +227,21 @@ describe('QA: concurrency', () => {
 })
 
 describe('QA: cap with stale entries', () => {
-  // remember() caps the stored list before stale entries are pruned, so a stale entry keeps its
-  // slot and the oldest valid pick is evicted (19 listed instead of 20).
-  it.fails(
-    `QA-F3: a new pick with ${REMEMBERED_FOLDERS_MAX} stored (some stale) keeps every valid pick`,
-    async () => {
-      const projects = make()
-      const names = Array.from({ length: REMEMBERED_FOLDERS_MAX }, (_, i) => `p${i}`)
-      for (const name of names) {
-        mkdirSync(join(home, 'p', name), { recursive: true })
-        expect(await projects.choose(pickOf(join(home, 'p', name)))).toMatchObject({ ok: true })
-      }
-      // The oldest pick (p0, last in storage) is still valid; a newer one is gone.
-      rmSync(join(home, 'p', 'p10'), { recursive: true })
-      expect(await projects.choose(pickOf(join(home, 'work', 'app')))).toMatchObject({ ok: true })
-      const listed = (await projects.list()).map((entry) => entry.name)
-      expect(listed).toContain('~/…/p0')
-      expect(listed).not.toContain('~/…/p10')
-      expect(listed).toHaveLength(REMEMBERED_FOLDERS_MAX)
+  // INT-1: remember() prunes stale entries before capping, so a stale entry never keeps its slot
+  // and the oldest valid pick survives (20 listed).
+  it(`QA-F3: a new pick with ${REMEMBERED_FOLDERS_MAX} stored (some stale) keeps every valid pick`, async () => {
+    const projects = make()
+    const names = Array.from({ length: REMEMBERED_FOLDERS_MAX }, (_, i) => `p${i}`)
+    for (const name of names) {
+      mkdirSync(join(home, 'p', name), { recursive: true })
+      expect(await projects.choose(pickOf(join(home, 'p', name)))).toMatchObject({ ok: true })
     }
-  )
+    // The oldest pick (p0, last in storage) is still valid; a newer one is gone.
+    rmSync(join(home, 'p', 'p10'), { recursive: true })
+    expect(await projects.choose(pickOf(join(home, 'work', 'app')))).toMatchObject({ ok: true })
+    const listed = (await projects.list()).map((entry) => entry.name)
+    expect(listed).toContain('~/…/p0')
+    expect(listed).not.toContain('~/…/p10')
+    expect(listed).toHaveLength(REMEMBERED_FOLDERS_MAX)
+  })
 })

@@ -26,9 +26,9 @@ export const APPROVAL_ARM_DELAY_MS = 500
 export const canAnswer = (armed: boolean, decided: boolean): boolean => armed && !decided
 
 /**
- * When a card mounted at `mountedAt` may answer (sec CC-US003-L2): APPROVAL_ARM_DELAY_MS after
- * the later of its own mount and the last time any card went away or moved (`lastChangeAt`), so
- * a card that slides under the cursor never takes the second click of a double click.
+ * When a card mounted at `mountedAt` may answer (sec CC-US003-L2/L3): APPROVAL_ARM_DELAY_MS after
+ * the later of its own mount and the last time its own on-screen rect changed (`lastChangeAt`),
+ * so a card that slides under the cursor never takes the second click of a double click.
  */
 export const armsAt = (mountedAt: number, lastChangeAt: number): number =>
   Math.max(mountedAt, lastChangeAt) + APPROVAL_ARM_DELAY_MS

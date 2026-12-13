@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PROJECT_TRUST_WARNING, type OfficeState, type ProjectOption } from '../../shared/types'
 import { ApprovalCard } from './ApprovalCard'
+import { cardLayout } from './approvalArming'
 import { useAnchored } from './approvalHooks'
 import { APPROVAL_IN_OFFICE_TEXT, approvalCards, type ApprovalCardModel } from './approvalModel'
 import { projectLabel, runGate, runRows, STUCK_HINT } from './commandModel'
@@ -49,6 +50,12 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
   }, [confirm])
 
   useEffect(() => stateFeed().subscribe(setState), [])
+
+  // Any commit may shift a panel card in normal flow (a row growing, a hint or a message above
+  // it, the drawer shown): each card re-reads its own rect (sec CC-US003-L3). No card, no work.
+  useLayoutEffect(() => {
+    cardLayout.poke()
+  })
 
   const refreshProjects = useCallback((select?: string) => {
     window.pixelOffice

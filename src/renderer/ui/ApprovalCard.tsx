@@ -1,15 +1,22 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import { flushSync } from 'react-dom'
 import { approvalAnchors } from './approvalAnchors'
-import { cardChanges } from './approvalArming'
+import { cardLayout, createCardArm, type CardRect } from './approvalArming'
 import { useApprovalCards } from './approvalHooks'
 import {
   APPROVAL_ARM_DELAY_MS,
-  armsAt,
   canAnswer,
   countdownText,
   layoutCards,
   queueText,
-  spotMoved,
   type ApprovalCardModel,
   type CardBox
 } from './approvalModel'
@@ -34,13 +41,21 @@ function isEditing(element: Element | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || element.isContentEditable
 }
 
+/** The card's box on screen (zeros while its drawer is hidden). */
+function rectOf(el: HTMLElement | null): CardRect {
+  if (!el) return { left: 0, top: 0, width: 0, height: 0 }
+  const r = el.getBoundingClientRect()
+  return { left: r.left, top: r.top, width: r.width, height: r.height }
+}
+
 /**
  * One approval card (command-center US-003): the oldest pending permission request of an
  * app-started run, with the tool name, the input preview (React text only), the time left until
  * the timeout denial and how many requests of the run wait. Both buttons stay disabled for
  * APPROVAL_ARM_DELAY_MS after the card mounts (sec CC-US003-M1: a double click on the previous
- * card in the same spot cannot answer this one unseen) and again after any card goes away or
- * moves (sec CC-US003-L2: a card sliding under the cursor cannot either); then Deny, which comes
+ * card in the same spot cannot answer this one unseen) and again after its own on-screen rect
+ * changes (sec CC-US003-L2/L3: a card sliding under the cursor cannot either; cards elsewhere
+ * coming and going leave it armed, L4); then Deny, which comes
  * first, takes the focus (unless the user is typing in a field), so Enter / Space is the safe
  * answer. Both buttons are disabled once one is pressed; the card goes away when the
  * next snapshot no longer lists the request (and the run's next request, if any, takes its place
@@ -53,43 +68,78 @@ export function ApprovalCard({
 }: {
   card: ApprovalCardModel
   placement: 'office' | 'panel'
-  cardRef?: React.Ref<HTMLDivElement>
+  cardRef?: (el: HTMLDivElement | null) => void
 }): React.JSX.Element {
   const now = useSecondClock()
   const [armed, setArmed] = useState(false)
   const [decided, setDecided] = useState(false)
   const denyRef = useRef<HTMLButtonElement>(null)
-  const mountedAt = useRef(Number.POSITIVE_INFINITY)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const [arm] = useState(() => createCardArm())
+  /** The armed state as last rendered, for the out-of-React re-checks. */
+  const armedNow = useRef(false)
+  /** Re-runs the arm timer (set by the arming effect). */
+  const rearm = useRef<() => void>(() => undefined)
   const id = useId()
   const queue = queueText(card.count)
   const enabled = canAnswer(armed, decided)
 
+  const setRoot = useCallback(
+    (el: HTMLDivElement | null) => {
+      rootRef.current = el
+      cardRef?.(el)
+    },
+    [cardRef]
+  )
+
   useLayoutEffect(() => {
-    mountedAt.current = performance.now()
-    // This card goes away: the others may now sit where it was (sec CC-US003-L2). Noted in the
-    // same commit that removes it, before any further pointer or key event is handled.
-    return () => cardChanges.note()
-  }, [])
+    arm.mount(rectOf(rootRef.current))
+    // This card going away may move the others: they re-read their rects (after the commit).
+    return () => cardLayout.poke()
+  }, [arm])
+
+  // Every commit of this card (mount, countdown, queue): its size or its neighbours may change.
+  useLayoutEffect(() => {
+    cardLayout.poke()
+  })
 
   useEffect(() => {
     // In the (scrolling) Command panel the new card is brought into view.
     if (placement === 'panel') denyRef.current?.scrollIntoView({ block: 'nearest' })
-    // A new request mounts a new card; any card going away or moving re-arms every card.
+    // Arms APPROVAL_ARM_DELAY_MS after mount, and again after each move of its own rect.
     let timer: number | undefined
     const schedule = (): void => {
       window.clearTimeout(timer)
-      const wait = armsAt(mountedAt.current, cardChanges.last()) - performance.now()
+      const wait = arm.armsAt() - performance.now()
       if (wait <= 0) {
+        armedNow.current = true
         setArmed(true)
         return
       }
-      setArmed(false)
+      if (armedNow.current) {
+        armedNow.current = false
+        // Rendered disabled before any later pointer or key event is handled.
+        flushSync(() => setArmed(false))
+      }
       timer = window.setTimeout(schedule, Math.min(wait, APPROVAL_ARM_DELAY_MS))
     }
+    const check = (): void => {
+      if (arm.observe(rectOf(rootRef.current))) schedule()
+    }
+    rearm.current = schedule
     schedule()
-    const unsubscribe = cardChanges.subscribe(schedule)
+    check()
+    const unsubscribe = cardLayout.subscribe(check)
+    const poke = (): void => cardLayout.poke()
+    const resize = new ResizeObserver(poke)
+    if (rootRef.current) resize.observe(rootRef.current)
+    window.addEventListener('resize', poke)
+    document.addEventListener('scroll', poke, { capture: true, passive: true })
     return () => {
       unsubscribe()
+      resize.disconnect()
+      window.removeEventListener('resize', poke)
+      document.removeEventListener('scroll', poke, { capture: true })
       window.clearTimeout(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -102,9 +152,14 @@ export function ApprovalCard({
   }, [armed])
 
   function decide(decision: 'allow' | 'deny'): void {
-    // Also by the clock: a change noted since the last render already disarms.
     if (!canAnswer(armed, decided)) return
-    if (performance.now() < armsAt(mountedAt.current, cardChanges.last())) return
+    // The live rect and the clock: a move no observer has reported yet refuses and re-arms.
+    if (!arm.mayAnswer(rectOf(rootRef.current))) {
+      armedNow.current = false
+      setArmed(false)
+      rearm.current()
+      return
+    }
     setDecided(true)
     window.pixelOffice
       .decideRun({ runId: card.runId, requestId: card.requestId, decision })
@@ -117,7 +172,7 @@ export function ApprovalCard({
 
   return (
     <div
-      ref={cardRef}
+      ref={setRoot}
       className={`approval-card approval-card-${placement}${armed ? '' : ' approval-card-arming'}`}
       role="alertdialog"
       aria-labelledby={`${id}-title`}
@@ -181,7 +236,6 @@ export function OfficeApprovalCards(): React.JSX.Element | null {
     .filter((c) => c.sessionId !== undefined && anchored.has(c.sessionId))
     .sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
   const elements = useRef(new Map<string, HTMLDivElement>())
-  const lastSpots = useRef(new Map<string, { left: number; top: number }>())
   // What the layout needs, as a value: the effect re-runs only when it changes.
   const layoutKey = JSON.stringify(shown.map((c) => [c.requestId, c.sessionId ?? '', c.count]))
 
@@ -202,20 +256,14 @@ export function OfficeApprovalCards(): React.JSX.Element | null {
       }
       if (!area) return
       const spots = layoutCards(boxes, area.clientWidth, area.clientHeight)
-      let moved = false
       for (const [key, spot] of spots) {
         const el = elements.current.get(key)
         if (!el) continue
         el.style.left = `${spot.left}px`
         el.style.top = `${spot.top}px`
-        if (spotMoved(lastSpots.current.get(key), spot)) moved = true
-        lastSpots.current.set(key, spot)
       }
-      for (const key of [...lastSpots.current.keys()]) {
-        if (!spots.has(key)) lastSpots.current.delete(key)
-      }
-      // A card placed somewhere else (sec CC-US003-L2): every card re-arms.
-      if (moved) cardChanges.note()
+      // Each card re-reads its own rect: one placed somewhere else re-arms (sec CC-US003-L2).
+      cardLayout.poke()
     }
     place()
     return approvalAnchors.subscribe(place)

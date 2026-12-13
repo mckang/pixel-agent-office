@@ -20,6 +20,7 @@ import { expect, test, type ElectronApplication, type Locator, type Page } from 
 import { MAX_CONCURRENT_RUNS, type PixelOfficeApi, type RunView } from '../src/shared/types'
 import type { TrayProbe } from '../src/main/trayView'
 import {
+  clickCardButton,
   launchApp,
   listeningStatus,
   NO_BREAKS,
@@ -436,12 +437,12 @@ test('QA F4: two panel cards behind the closed drawer → "2 approvals waiting",
   await expect(toggle(window)).toHaveAccessibleName('Toggle panels (2 approvals waiting)')
   await expect(toggle(window).locator('.drawer-toggle-badge')).toHaveCount(1)
   await openDrawer(window)
-  await cards(window).first().getByRole('button', { name: 'Deny' }).click()
+  await clickCardButton(cards(window).first(), 'Deny')
   await expect(cards(window)).toHaveCount(1)
   await closeDrawer(window)
   await expect(toggle(window)).toHaveAccessibleName('Toggle panels (1 approval waiting)')
   await openDrawer(window)
-  await cards(window).first().getByRole('button', { name: 'Deny' }).click()
+  await clickCardButton(cards(window).first(), 'Deny')
   await expect(cards(window)).toHaveCount(0)
   await closeDrawer(window)
   await expect(toggle(window)).toHaveAccessibleName('Toggle panels')

@@ -115,21 +115,26 @@ export function validBounds(value: unknown): Bounds | undefined {
 const isCount = (n: unknown): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
 
+/**
+ * Whether `path` can be stored as a trusted / remembered folder: absolute, no control characters
+ * (a newline is legal in a macOS folder name but never stored), ≤ TRUSTED_PATH_MAX_CHARS UTF-16
+ * units and UTF-8 bytes.
+ */
+export function storablePath(path: unknown): path is string {
+  return (
+    typeof path === 'string' &&
+    path.startsWith('/') &&
+    path.length <= TRUSTED_PATH_MAX_CHARS &&
+    Buffer.byteLength(path) <= TRUSTED_PATH_MAX_CHARS &&
+    !/\p{Cc}/u.test(path)
+  )
+}
+
 /** A copy of `entry` when it is a valid stored folder, else undefined. */
 function validFolder(entry: unknown): TrustedFolder | undefined {
   if (!isRecord(entry)) return undefined
   const { path, dev, ino } = entry
-  if (
-    typeof path !== 'string' ||
-    !path.startsWith('/') ||
-    path.length > TRUSTED_PATH_MAX_CHARS ||
-    Buffer.byteLength(path) > TRUSTED_PATH_MAX_CHARS ||
-    /\p{Cc}/u.test(path) ||
-    !isCount(dev) ||
-    !isCount(ino)
-  ) {
-    return undefined
-  }
+  if (!storablePath(path) || !isCount(dev) || !isCount(ino)) return undefined
   return { path, dev, ino }
 }
 

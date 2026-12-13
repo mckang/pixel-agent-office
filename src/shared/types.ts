@@ -542,6 +542,7 @@ export type ProjectChooseRefusal =
   | 'missing'
   | 'not-directory'
   | 'not-owned'
+  | 'unsupported'
 
 /** `chooseProject` result: the chosen folder's key and display name, or a fixed refusal. */
 export type ProjectChooseResult =
