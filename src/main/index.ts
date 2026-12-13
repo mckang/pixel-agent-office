@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, protocol, screen, session, systemPreferences } from 'electron'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   INSTRUMENT_ARG_PREFIX,
@@ -12,7 +12,7 @@ import {
 import { appMenuTemplate, isAppMenuKey, MENU_IDS } from './appMenu'
 import { APP_INDEX_URL, APP_SCHEME, createAppProtocolHandler } from './appProtocol'
 import { alreadyRunningMessage, resolveLogsDir, resolvePort, resolveUserDataDir } from './config'
-import { instrumentArg, instrumentationFor } from './demo/gate'
+import { instrumentArg, instrumentationFor, testClaudePathFor } from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
 import { EventBus } from './eventBus'
 import { resolveClaudeSettingsPath, SETTINGS_PATH_ENV } from './hooks/installer'
@@ -32,6 +32,7 @@ import {
 } from './notify'
 import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
+import { createProjectList } from './projects'
 import { describeError, logProcessErrors } from './processErrors'
 import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
 import {
@@ -40,11 +41,15 @@ import {
   loadFailure,
   type ConsoleErrorForwarder
 } from './rendererHealth'
+import { createCliResolver } from './runs/cli'
+import { createRunManager } from './runs/manager'
+import { createTrustStore } from './runs/trust'
 import { isAllowedNavigation, loopbackDevServerUrl } from './security'
 import { combineStatus, createEventServer, type EventServer } from './server'
 import { prepareSocketPath } from './socketPath'
 import { createStateStore, STATE_PUSH_INTERVAL_MS } from './state/store'
 import { createSessionCwdRegistry } from './tenx/registry'
+import { findProjectRoot } from './tenx/root'
 import { createTenxBoardService } from './tenx/service'
 import { wireTenxRegistry } from './tenx/wiring'
 import { loadToken, TOKEN_FILE_NAME, TokenPathError } from './token'
@@ -328,17 +333,19 @@ async function startEventServer(
 }
 
 /**
- * Closes the server before the process exits. Electron ignores a second `app.quit()` after
- * `will-quit` was prevented, so the process is ended with `app.exit()` once the server is down.
+ * Runs the shutdown tasks (stop app-started runs, close the server) before the process exits,
+ * at most STOP_TIMEOUT_MS. Electron ignores a second `app.quit()` after `will-quit` was
+ * prevented, so the process is ended with `app.exit()` once they are done. Tasks may be added
+ * until quitting starts (the server's once it has started).
  */
-function stopServerOnQuit(server: EventServer): void {
+function stopOnQuit(tasks: Array<() => Promise<unknown>>): void {
   let stopping = false
   app.on('will-quit', (event) => {
     event.preventDefault()
     if (stopping) return
     stopping = true
     const forceExit = setTimeout(() => app.exit(0), STOP_TIMEOUT_MS)
-    void server.stop().finally(() => {
+    void Promise.allSettled(tasks.map((task) => task())).finally(() => {
       clearTimeout(forceExit)
       app.exit(0)
     })
@@ -579,11 +586,53 @@ async function main(): Promise<void> {
   })
   app.on('before-quit', () => tenx.stop())
   // Ended, evicted and expired sessions all leave the store's keys: the registry follows.
-  const noteCwd = wireTenxRegistry({
+  const noteTenxCwd = wireTenxRegistry({
     registry: tenxRegistry,
     service: tenx,
     subscribe: (listener) => stateStore.subscribe(listener)
   })
+  const runsLogger = createLogger({ scope: 'runs', file: logFile })
+  // Command center (command-center US-001, ADR-010): recent session folders (main-only paths)
+  // and the registry of app-started `claude -p` runs. Runs are stopped before the app exits.
+  // ADR-011: folders the user trusted for runs, kept in main prefs (real path + dev/ino). Only
+  // read through IPC handlers, which are registered after `prefs` below exists.
+  const trust = createTrustStore({
+    load: () => prefs.get().commandTrusted,
+    save: (entries) => {
+      try {
+        prefs.set('commandTrusted', entries)
+      } catch (error) {
+        runsLogger.warn('cannot store trusted folders', {
+          message: error instanceof TypeError ? 'invalid list' : 'write failed'
+        })
+      }
+    }
+  })
+  const projects = createProjectList({
+    home: homedir(),
+    findRoot: (cwd) => findProjectRoot(cwd, { home: homedir() }),
+    trust
+  })
+  // E2E only (unpackaged + scene probe): a fake `claude` instead of discovery; path not logged.
+  const testClaude = testClaudePathFor(process.env, app.isPackaged, instrumentation)
+  if (testClaude) runsLogger.warn('claude CLI test override enabled')
+  const runs = createRunManager({
+    cli: createCliResolver({
+      shell: process.env['SHELL'],
+      home: homedir(),
+      logger: runsLogger,
+      ...(testClaude && { override: testClaude })
+    }),
+    logger: runsLogger
+  })
+  const quitTasks: Array<() => Promise<unknown>> = [() => runs.stopAll()]
+  stopOnQuit(quitTasks)
+  // Last resort (forced exit, crash in a quit task): no run's process group outlives the app.
+  process.on('exit', () => runs.killAllNow())
+  const noteCwd = (event: IngestEvent, cwd: string): void => {
+    noteTenxCwd(event, cwd)
+    if (event.kind !== 'unknown') projects.noteSessionCwd(cwd)
+  }
   if (instrumentation.demo) {
     // Scripted events through the same schema → bus → store path as live hooks (US-006 AC1).
     logger.info('demo scenario enabled')
@@ -658,7 +707,7 @@ async function main(): Promise<void> {
     (reason) => hooks.noteTokenRegenerated(reason),
     noteCwd
   ).then(({ server, status: next }) => {
-    if (server) stopServerOnQuit(server)
+    if (server) quitTasks.push(() => server.stop())
     const merged = withRenderer(next)
     bus.emit('status', merged)
     return merged
@@ -675,7 +724,8 @@ async function main(): Promise<void> {
     counters,
     prefs,
     mutes,
-    tenx
+    tenx,
+    runs: { manager: runs, projects }
   })
 
   openWindow()

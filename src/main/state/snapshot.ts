@@ -8,6 +8,7 @@ import type {
   AgentState,
   ApprovalScope,
   OfficeState,
+  RunView,
   SessionState,
   TenxBoard,
   TenxProject,
@@ -48,7 +49,7 @@ function approvalSnapshot(scope: ApprovalScope): ApprovalScope {
   return out
 }
 
-function sessionSnapshot(session: SessionState, muted: boolean): SessionState {
+function sessionSnapshot(session: SessionState, muted: boolean, appRun: boolean): SessionState {
   const out: SessionState = {
     id: session.id,
     project: session.project,
@@ -62,7 +63,27 @@ function sessionSnapshot(session: SessionState, muted: boolean): SessionState {
   if (session.approval) out.approval = approvalSnapshot(session.approval)
   if (session.waitingSince !== undefined) out.waitingSince = session.waitingSince
   if (muted) out.muted = true
+  if (appRun) out.appRun = true
   return out
+}
+
+function runSnapshot(run: RunView): RunView {
+  const out: RunView = {
+    id: run.id,
+    projectName: run.projectName,
+    status: run.status,
+    startedAt: run.startedAt
+  }
+  if (run.endedAt !== undefined) out.endedAt = run.endedAt
+  if (run.exitCode !== undefined) out.exitCode = run.exitCode
+  if (run.summary !== undefined) out.summary = run.summary
+  return out
+}
+
+/** App-started runs for the snapshot (command-center US-001): the list and the session test. */
+export interface RunsSnapshotSource {
+  list: () => RunView[]
+  isAppRun: (sessionId: string) => boolean
 }
 
 function tenxProjectSnapshot(project: TenxProject): TenxProject {
@@ -96,18 +117,20 @@ function tenxProjectSnapshot(project: TenxProject): TenxProject {
 /**
  * A plain-data copy of `state` holding only the fields of the shared types. `isMuted` marks
  * sessions whose notifications are muted (runtime mute store, glanceability US-004); `tenx` is
- * the 10x whiteboard model (tenx-board US-001), omitted when undefined.
+ * the 10x whiteboard model (tenx-board US-001), omitted when undefined; `runs` adds the
+ * app-started runs and marks their sessions `appRun` (command-center US-001).
  */
 export function toSnapshot(
   state: OfficeState,
   isMuted: (sessionId: string) => boolean = () => false,
-  tenx?: TenxBoard
+  tenx?: TenxBoard,
+  runs?: RunsSnapshotSource
 ): OfficeState {
   const out: OfficeState = {
     sessions: Object.fromEntries(
       Object.keys(state.sessions).map((key) => [
         key,
-        sessionSnapshot(state.sessions[key], isMuted(key))
+        sessionSnapshot(state.sessions[key], isMuted(key), runs?.isAppRun(key) ?? false)
       ])
     ),
     updatedAt: state.updatedAt
@@ -116,5 +139,7 @@ export function toSnapshot(
     out.tenx = { projects: tenx.projects.map(tenxProjectSnapshot) }
     if (Number.isInteger(tenx.more) && tenx.more! > 0) out.tenx.more = tenx.more
   }
+  const runList = runs?.list() ?? []
+  if (runList.length > 0) out.runs = runList.map(runSnapshot)
   return out
 }

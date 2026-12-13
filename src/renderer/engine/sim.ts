@@ -235,6 +235,8 @@ export interface Nameplate {
   quiet?: boolean
   /** The session waits for an approval: its wait age (`0:42`, `12m stale?`; US-001). */
   wait?: string
+  /** The session belongs to a run started from the app: a "▶" plaque (command-center US-001). */
+  appRun?: true
 }
 
 export interface World {
@@ -981,7 +983,19 @@ export function reconcile(world: World, state: Pick<OfficeState, 'sessions'>): v
     const text = nameplateText(sessions[sessionId]?.project, sessionId)
     const quiet = world.quiet.has(sessionId)
     const wait = world.waits.get(sessionId)
-    return [{ cluster, sessionId, text, x: anchor.x, y: anchor.y, quiet, ...(wait && { wait }) }]
+    const appRun = sessions[sessionId]?.appRun === true
+    return [
+      {
+        cluster,
+        sessionId,
+        text,
+        x: anchor.x,
+        y: anchor.y,
+        quiet,
+        ...(wait && { wait }),
+        ...(appRun && { appRun: true as const })
+      }
+    ]
   })
   world.overflow = world.seating.waiting.length
   world.labelsVersion++

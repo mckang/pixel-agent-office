@@ -58,3 +58,22 @@ export function instrumentArg(instrumentation: Instrumentation): string | undefi
   }
   return parts.length > 0 ? parts.join(',') : undefined
 }
+
+/**
+ * Absolute path of a stand-in `claude` for E2E (command-center US-001: `tests/fixtures/
+ * fake-claude.mjs`), used instead of CLI discovery. Stricter than the other switches: only in an
+ * unpackaged build with the scene probe on, so a packaged app can never be pointed at another
+ * executable this way.
+ */
+export const TEST_CLAUDE_ENV = 'PIXEL_OFFICE_TEST_CLAUDE'
+
+/** `TEST_CLAUDE_ENV` when it applies (see there), else undefined. */
+export function testClaudePathFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): string | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const path = env[TEST_CLAUDE_ENV]?.trim() ?? ''
+  return path.startsWith('/') ? path : undefined
+}

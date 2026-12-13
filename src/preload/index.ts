@@ -12,6 +12,9 @@ import {
   type PerfApi,
   type PerfSnapshot,
   type PixelOfficeApi,
+  type ProjectOption,
+  type ProjectTrustResult,
+  type RunStartResult,
   type SelectSessionRequest,
   type ServerStatus,
   type UiPrefs
@@ -147,6 +150,16 @@ const api: PixelOfficeApi = {
       selectSubscribers.delete(callback)
     }
   },
+  listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.projectsList) as Promise<ProjectOption[]>,
+  startRun: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runsStart, {
+      projectKey: request?.projectKey,
+      task: request?.task
+    }) as Promise<RunStartResult>,
+  trustProject: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.projectsTrust, {
+      projectKey: request?.projectKey
+    }) as Promise<ProjectTrustResult>,
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

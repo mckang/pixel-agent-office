@@ -1,6 +1,7 @@
 // UI preferences (glanceability US-003, ADR-004 §4): `<userData>/preferences.json`, validated on
 // load (unknown keys dropped, a bad file → defaults + a warning), written atomically (temp file +
-// rename) with mode 0600. Booleans and window bounds only. Electron-free: the dir is injected.
+// rename) with mode 0600. Booleans, window bounds and (command-center ADR-011) a bounded list of
+// trusted run folders only. Electron-free: the dir is injected.
 // A file that exists but is refused turns Hide targets on for the run (fail closed, maintenance
 // US-004 / GL-SRE-4), as does a present but non-boolean `hideTargets` value in a valid file;
 // only a missing file means a first run with the plain defaults.
@@ -24,8 +25,16 @@ import { readBoundedFile, type BoundedRead } from './tenx/read'
 
 export const PREFS_FILE_NAME = 'preferences.json'
 const PREFS_FILE_MODE = 0o600
-/** A preferences file larger than this is not read (it holds a few booleans and two rects). */
-export const PREFS_MAX_BYTES = 16 * 1024
+/**
+ * A preferences file larger than this is not read. It holds a few booleans, two rects and at
+ * most TRUSTED_FOLDERS_MAX trusted folders of ≤ TRUSTED_PATH_MAX_CHARS each (command-center
+ * ADR-011), which stays well below this even pretty-printed.
+ */
+export const PREFS_MAX_BYTES = 96 * 1024
+/** Trusted run folders remembered (command-center ADR-011 decision 2). */
+export const TRUSTED_FOLDERS_MAX = 50
+/** Longest trusted folder path stored (macOS PATH_MAX). */
+export const TRUSTED_PATH_MAX_CHARS = 1024
 /** Bounds coordinates / sizes outside ±this are refused (no display is that large). */
 const BOUNDS_LIMIT = 100_000
 
@@ -36,10 +45,25 @@ export interface Bounds {
   height: number
 }
 
-/** Everything stored in the file. `bounds` / `normalBounds` are main-only (US-007). */
+/**
+ * A folder the user trusted for app runs (command-center ADR-011): its real path plus the
+ * device and inode it had then, so a replaced folder is not trusted. Main-only, never sent to
+ * the renderer.
+ */
+export interface TrustedFolder {
+  path: string
+  dev: number
+  ino: number
+}
+
+/**
+ * Everything stored in the file. `bounds` / `normalBounds` (US-007) and `commandTrusted`
+ * (command-center ADR-011) are main-only.
+ */
 export interface Prefs extends UiPrefs {
   bounds?: Bounds
   normalBounds?: Bounds
+  commandTrusted?: TrustedFolder[]
 }
 
 export type PrefKey = keyof Prefs
@@ -76,6 +100,35 @@ export function validBounds(value: unknown): Bounds | undefined {
   return { x, y, width, height }
 }
 
+const isCount = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+
+/**
+ * A copy of `value` when it is a valid trusted-folder list (absolute paths without control
+ * characters, ≤ TRUSTED_PATH_MAX_CHARS; integer dev/ino), else undefined. Invalid entries are
+ * dropped; at most TRUSTED_FOLDERS_MAX (the newest, kept at the end) survive.
+ */
+export function validTrustedFolders(value: unknown): TrustedFolder[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out: TrustedFolder[] = []
+  for (const entry of value.slice(-TRUSTED_FOLDERS_MAX * 2)) {
+    if (!isRecord(entry)) continue
+    const { path, dev, ino } = entry
+    if (
+      typeof path !== 'string' ||
+      !path.startsWith('/') ||
+      path.length > TRUSTED_PATH_MAX_CHARS ||
+      /\p{Cc}/u.test(path) ||
+      !isCount(dev) ||
+      !isCount(ino)
+    ) {
+      continue
+    }
+    out.push({ path, dev, ino })
+  }
+  return out.slice(-TRUSTED_FOLDERS_MAX)
+}
+
 export interface ParsedPrefs {
   prefs: Prefs
   /** Keys that were present but unknown or invalid (dropped; names only, never values). */
@@ -93,6 +146,8 @@ export function parsePrefs(raw: unknown): ParsedPrefs {
       prefs[key as UiPrefKey] = value
     } else if (BOUNDS_KEYS.has(key) && validBounds(value)) {
       prefs[key as 'bounds' | 'normalBounds'] = validBounds(value)
+    } else if (key === 'commandTrusted' && validTrustedFolders(value)) {
+      prefs.commandTrusted = validTrustedFolders(value)
     } else {
       // Capped: a hostile file must not flood the log with key names.
       if (dropped.length < 10) dropped.push(key.slice(0, 40))
@@ -120,7 +175,8 @@ export interface PrefsStore {
   /** A copy of the current preferences. */
   get: () => Prefs
   /**
-   * Validates and stores one key (booleans for the UI keys, a rect or undefined for bounds) and
+   * Validates and stores one key (booleans for the UI keys, a rect or undefined for bounds, a
+   * list of at most TRUSTED_FOLDERS_MAX folders or undefined for `commandTrusted`) and
    * writes the file. Throws `TypeError` for an unknown key or a bad value. A failed write is
    * logged and the value is kept for this run.
    */
@@ -160,7 +216,10 @@ export function createPrefsStore({ dir, logger = silentLogger }: PrefsStoreOptio
   const copy = (prefs: Prefs): Prefs => ({
     ...prefs,
     ...(prefs.bounds && { bounds: { ...prefs.bounds } }),
-    ...(prefs.normalBounds && { normalBounds: { ...prefs.normalBounds } })
+    ...(prefs.normalBounds && { normalBounds: { ...prefs.normalBounds } }),
+    ...(prefs.commandTrusted && {
+      commandTrusted: prefs.commandTrusted.map((entry) => ({ ...entry }))
+    })
   })
 
   return {
@@ -178,6 +237,16 @@ export function createPrefsStore({ dir, logger = silentLogger }: PrefsStoreOptio
           const bounds = validBounds(value)
           if (!bounds) throw new TypeError(`preference ${key} must be a window rect`)
           next[key] = bounds
+        }
+      } else if (key === 'commandTrusted') {
+        next = { ...current }
+        delete next.commandTrusted
+        if (value !== undefined) {
+          const list = validTrustedFolders(value)
+          if (!list || list.length !== (value as unknown[]).length) {
+            throw new TypeError('preference commandTrusted must be a trusted folder list')
+          }
+          next.commandTrusted = list
         }
       } else {
         throw new TypeError('unknown preference')

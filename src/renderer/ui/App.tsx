@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { CommandPanel } from './CommandPanel'
 import { DebugLog } from './DebugLog'
 import { DetailPanel } from './DetailPanel'
 import { Drawer, DRAWER_ID } from './Drawer'
@@ -71,6 +72,8 @@ export function App(): React.JSX.Element {
         <OfficeView obstacleRef={toggleRef} hideTargets={hideTargets} />
         <DetailPanel compact={compact} hideTargets={hideTargets} />
         <Drawer open={drawerOpen}>
+          {/* command-center US-001: run a task in a recent project. */}
+          <CommandPanel visible={drawerOpen} />
           {/* The drawer covers a right-docked detail panel: a row click closes it. */}
           <SessionsPanel
             onSessionSelected={closeDrawer}

@@ -147,6 +147,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'getPrefs',
     'getState',
     'getStatus',
+    // command-center US-001: recent project keys / names and run start (trusted IPC).
+    'listProjects',
     // appEnv pins the lighting to noon (PIXEL_OFFICE_LOCAL_TIME, scene gate; office-life US-005).
     'localTime',
     'muteSession',
@@ -159,6 +161,9 @@ test('packaged app opens the window and serves /health on the configured port', 
     // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv) and isolate userData; absent otherwise.
     'sceneProbe',
     'setPref',
+    'startRun',
+    // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
+    'trustProject',
     'version'
   ])
 })

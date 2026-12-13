@@ -1,0 +1,684 @@
+// The run registry for app-started `claude -p` runs (command-center US-001, ADR-010 decisions 1,
+// 5 and 6). `start` spawns the user's CLI with an argv array (no shell; the task is one argv
+// element after `--`) in its own process group, parses its stream-json stdout line by line
+// (bounded lines; `system/init` → session id, `result` → summary) and tracks the lifecycle
+// `starting → running → done / failed / stopped`. At most MAX_CONCURRENT_RUNS are live. `stop`
+// sends SIGTERM to the group and SIGKILL to the group after RUN_KILL_GRACE_MS, even when the
+// leader has already exited; a group that outlives its run's leader (a background job) is
+// tracked until it is gone and signalled on quit. The environment is the app's plus
+// PIXEL_OFFICE_RUN_ID, with PATH from the login shell when discovery captured one (QA F4);
+// no bypass / accept-edits / allow-all flag is ever passed.
+// Logs: run id, status, exit code and duration only — never the task, a path, stdout or stderr.
+// Electron-free; spawn, signals, clock and timers are injectable.
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
+import {
+  MAX_CONCURRENT_RUNS,
+  PROJECT_TRUST_WARNING,
+  RUN_SUMMARY_MAX_CHARS,
+  RUN_TASK_MAX_CHARS,
+  type ProjectTrustResult,
+  type RunStartError,
+  type RunStartResult,
+  type RunStatus,
+  type RunView
+} from '../../shared/types'
+import { LIMITS, sanitizeDisplay } from '../ingest/schema'
+import { silentLogger, type Logger } from '../logger'
+import { CLI_MESSAGES, type CliResolver } from './cli'
+
+/** Env var naming the run in its process (and, through it, in its hooks). */
+export const RUN_ID_ENV = 'PIXEL_OFFICE_RUN_ID'
+/** SIGTERM → SIGKILL delay on stop (ADR-010 decision 6). */
+export const RUN_KILL_GRACE_MS = 1_500
+/** After `exit`, how long to wait for the pipes to close before the run is finalised anyway. */
+export const RUN_CLOSE_WAIT_MS = 2_000
+/** Ended runs kept in the list (the panel shows them; their sessions keep the app cue). */
+export const ENDED_RUNS_KEPT = 10
+/** Longest stream-json line parsed; longer ones are skipped (a big tool result, not init/result). */
+export const STREAM_LINE_MAX_CHARS = 4 * 1024 * 1024
+/** How often a process group left behind by an ended run is checked for being gone. */
+export const LINGER_PROBE_MS = 5_000
+/** Leftover process groups tracked at most (oldest dropped from tracking first). */
+export const LINGERING_GROUPS_MAX = 10
+
+/** Fixed messages for refusals and missing summaries; none holds a path or the task. */
+export const RUN_MESSAGES = {
+  'invalid-task': 'Type a task first.',
+  'task-nul': 'The task contains a NUL character. Remove it and try again.',
+  'task-too-long': `The task is too long (at most ${RUN_TASK_MAX_CHARS} characters).`,
+  'invalid-project': 'Pick a project folder from the list.',
+  'not-owned': 'Folder not owned by you',
+  'needs-trust': PROJECT_TRUST_WARNING,
+  busy: `${MAX_CONCURRENT_RUNS} runs at most. Wait for one to finish or stop it.`,
+  'cli-not-found': CLI_MESSAGES['not-found'],
+  'cli-unsupported': CLI_MESSAGES.unsupported,
+  'spawn-failed': 'Claude Code could not be started.'
+} as const satisfies Record<RunStartError, string>
+
+const SUMMARY_NO_RESULT = 'Finished. No result summary was available.'
+const SUMMARY_STOPPED = 'Stopped.'
+const failedSummary = (code: number | undefined): string =>
+  code === undefined ? 'Claude Code ended unexpectedly.' : `Claude Code exited with code ${code}.`
+
+/**
+ * The CLI argv for a run (ADR-010 decision 1). `--` ends option parsing, so a task that starts
+ * with `-` is still the prompt and can never become a flag. US-003 adds `--settings <json>`
+ * before the `--`.
+ */
+export function buildRunArgs(task: string): string[] {
+  return ['-p', '--output-format', 'stream-json', '--verbose', '--', task]
+}
+
+/**
+ * The run's environment: the app's own plus PIXEL_OFFICE_RUN_ID, and PATH replaced by the login
+ * shell's (`path`, already sanitised by discovery) when there is one, so an npm-installed
+ * `claude` (`#!/usr/bin/env node`) finds node in a Finder-launched app. Nothing else.
+ */
+export function buildRunEnv(
+  base: NodeJS.ProcessEnv,
+  runId: string,
+  path?: string
+): NodeJS.ProcessEnv {
+  return { ...base, ...(path !== undefined && { PATH: path }), [RUN_ID_ENV]: runId }
+}
+
+export type TaskCheck =
+  { ok: true; task: string } | { ok: false; error: 'invalid-task' | 'task-nul' | 'task-too-long' }
+
+/** Trimmed task text, refused when empty, holding NUL (own message) or over RUN_TASK_MAX_CHARS. */
+export function validateTask(task: unknown): TaskCheck {
+  if (typeof task !== 'string') return { ok: false, error: 'invalid-task' }
+  const trimmed = task.trim()
+  if (trimmed.includes('\0')) return { ok: false, error: 'task-nul' }
+  if (trimmed.length === 0) return { ok: false, error: 'invalid-task' }
+  if (trimmed.length > RUN_TASK_MAX_CHARS) return { ok: false, error: 'task-too-long' }
+  return { ok: true, task: trimmed }
+}
+
+/**
+ * Display-safe result summary: each line through `sanitizeDisplay` (controls, bidi and
+ * zero-width characters removed), blank-line runs collapsed to one, at most
+ * RUN_SUMMARY_MAX_CHARS (an ellipsis marks a cut, never inside a surrogate pair).
+ */
+export function sanitizeSummary(text: string): string {
+  const max = RUN_SUMMARY_MAX_CHARS
+  const lines = text
+    .slice(0, max * 4)
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => sanitizeDisplay(line, max))
+  const kept: string[] = []
+  for (const line of lines) {
+    if (line === '' && (kept.length === 0 || kept.at(-1) === '')) continue
+    kept.push(line)
+  }
+  while (kept.at(-1) === '') kept.pop()
+  let out = kept.join('\n')
+  if (out.length > max || text.length > max * 4) {
+    let cut = Math.min(out.length, max - 1)
+    const code = out.charCodeAt(cut - 1)
+    if (code >= 0xd800 && code <= 0xdbff) cut--
+    out = `${out.slice(0, cut)}…`
+  }
+  return out
+}
+
+export type StreamMessage =
+  { kind: 'init'; sessionId: string } | { kind: 'result'; text?: string; isError: boolean }
+
+/** The stream-json messages the manager uses; anything else (or invalid JSON) → undefined. */
+export function parseStreamLine(line: string): StreamMessage | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(line)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  if (record.type === 'system' && record.subtype === 'init') {
+    if (typeof record.session_id !== 'string') return undefined
+    // Same cleaning as the ingest schema, so the id matches the hook events' session id.
+    const sessionId = sanitizeDisplay(record.session_id, LIMITS.id)
+    return sessionId ? { kind: 'init', sessionId } : undefined
+  }
+  if (record.type === 'result') {
+    return {
+      kind: 'result',
+      ...(typeof record.result === 'string' && { text: record.result }),
+      isError: record.is_error === true
+    }
+  }
+  return undefined
+}
+
+export interface LineSplitter {
+  push: (chunk: string) => void
+  /** Flushes a final line without a newline. */
+  end: () => void
+}
+
+/**
+ * Splits a text stream into lines. A line longer than `maxChars` is dropped (`onSkip` once)
+ * without being buffered past the cap.
+ */
+export function createLineSplitter(
+  maxChars: number,
+  onLine: (line: string) => void,
+  onSkip: () => void
+): LineSplitter {
+  let buffer = ''
+  let discarding = false
+  return {
+    push(chunk) {
+      let start = 0
+      for (;;) {
+        const newline = chunk.indexOf('\n', start)
+        if (newline < 0) break
+        const part = chunk.slice(start, newline)
+        if (discarding) discarding = false
+        else if (buffer.length + part.length > maxChars) onSkip()
+        else onLine(buffer + part)
+        buffer = ''
+        start = newline + 1
+      }
+      if (discarding) return
+      const rest = chunk.slice(start)
+      if (buffer.length + rest.length > maxChars) {
+        buffer = ''
+        discarding = true
+        onSkip()
+      } else {
+        buffer += rest
+      }
+    },
+    end() {
+      if (!discarding && buffer.length > 0) onLine(buffer)
+      buffer = ''
+      discarding = false
+    }
+  }
+}
+
+export type SpawnFn = (file: string, args: string[], options: SpawnOptions) => ChildProcess
+
+interface ManagerTimers {
+  setTimeout: (callback: () => void, ms: number) => unknown
+  clearTimeout: (handle: unknown) => void
+}
+
+const defaultTimers: ManagerTimers = {
+  setTimeout: (callback, ms) => setTimeout(callback, ms),
+  clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout)
+}
+
+/**
+ * SIGTERM / SIGKILL to the whole process group; falls back to the child alone (a no-op once it
+ * has exited). Also used after the leader exited: the group id cannot be reused while any member
+ * is alive, and ESRCH (group gone) is ignored. Never throws.
+ */
+export function killProcessGroup(
+  child: Pick<ChildProcess, 'pid' | 'kill'>,
+  signal: NodeJS.Signals
+): void {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, signal)
+    return
+  } catch {
+    // ESRCH (group gone) or EPERM: try the child itself.
+  }
+  try {
+    child.kill(signal)
+  } catch {
+    // Already gone.
+  }
+}
+
+export interface RunManagerOptions {
+  cli: Pick<CliResolver, 'resolve' | 'invalidate'>
+  spawn?: SpawnFn
+  /** Signals a run's process group (default: `killProcessGroup`). */
+  kill?: (child: ChildProcess, signal: NodeJS.Signals) => void
+  /**
+   * True while the process group `pgid` still has a member we may signal (default:
+   * `process.kill(-pgid, 0)`; ESRCH / EPERM → false).
+   */
+  groupAlive?: (pgid: number) => boolean
+  /** Base environment of a run (default: `process.env`). */
+  env?: NodeJS.ProcessEnv
+  now?: () => number
+  newRunId?: () => string
+  timers?: ManagerTimers
+  logger?: Logger
+  maxConcurrent?: number
+  killGraceMs?: number
+}
+
+export interface RunStartInput {
+  /** Absolute, already validated folder (never logged, never in the model). */
+  cwd: string
+  task: string
+}
+
+export interface RunManager {
+  start: (input: RunStartInput) => Promise<RunStartResult>
+  /** SIGTERM to a live run's group, SIGKILL after the grace period; false if not live. */
+  stop: (runId: string) => boolean
+  /**
+   * Stops every live run and sends SIGTERM to the groups ended runs left behind; resolves once
+   * the live runs have ended (or after the grace period + 0.5 s).
+   */
+  stopAll: () => Promise<void>
+  /**
+   * Last resort on process exit: SIGKILL, synchronously, to every live group, every stopped run
+   * whose SIGKILL deadline is still pending and every group an ended run left behind.
+   */
+  killAllNow: () => void
+  /** Live and recently ended runs, oldest first (plain copies). */
+  list: () => RunView[]
+  /** True when `sessionId` is the session of a listed run (ADR-010 decision 5). */
+  isAppRun: (sessionId: string) => boolean
+  liveCount: () => number
+  /** Called after any run change; returns an unsubscribe function. */
+  onChange: (listener: () => void) => () => void
+}
+
+interface RunRecord {
+  view: RunView
+  child?: ChildProcess
+  sessionId?: string
+  summaryText?: string
+  stopRequested: boolean
+  exitCode: number | null
+  exited: boolean
+  finalised: boolean
+  skipped: number
+  killTimer?: unknown
+  closeTimer?: unknown
+  ended: Promise<void>
+  resolveEnded: () => void
+}
+
+const isLive = (status: RunStatus): boolean => status === 'starting' || status === 'running'
+
+/** `process.kill(-pgid, 0)`: the group exists and is ours to signal. */
+export function processGroupAlive(pgid: number): boolean {
+  try {
+    process.kill(-pgid, 0)
+    return true
+  } catch {
+    // ESRCH: gone. EPERM: not ours (never signalled).
+    return false
+  }
+}
+
+export function createRunManager(options: RunManagerOptions): RunManager {
+  const spawn = options.spawn ?? (nodeSpawn as SpawnFn)
+  const kill = options.kill ?? killProcessGroup
+  const now = options.now ?? Date.now
+  const newRunId = options.newRunId ?? randomUUID
+  const timers = options.timers ?? defaultTimers
+  const logger = options.logger ?? silentLogger
+  const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_RUNS
+  const killGraceMs = options.killGraceMs ?? RUN_KILL_GRACE_MS
+  const groupAlive = options.groupAlive ?? processGroupAlive
+  const runs = new Map<string, RunRecord>()
+  /**
+   * Process groups that outlived their run's leader (background jobs, TERM-proof tools), by run
+   * id, until they are gone. Signalled on quit (security CC-US001-L1 / QA F1).
+   */
+  const lingering = new Map<string, { child: ChildProcess; probe?: unknown }>()
+  const listeners = new Set<() => void>()
+  /** Starts past the cap check but not yet in `runs` (CLI check in flight). */
+  let reserved = 0
+
+  const emit = (): void => {
+    for (const listener of [...listeners]) {
+      try {
+        listener()
+      } catch (error) {
+        logger.error('run listener failed', {
+          message: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+  }
+
+  const liveCount = (): number => {
+    let n = 0
+    for (const record of runs.values()) if (isLive(record.view.status)) n++
+    return n
+  }
+
+  const refuse = (error: RunStartError): RunStartResult => {
+    logger.info('run refused', { reason: error })
+    return { ok: false, error, message: RUN_MESSAGES[error] }
+  }
+
+  /** Drops the oldest ended runs beyond ENDED_RUNS_KEPT. */
+  const prune = (): void => {
+    const ended = [...runs.values()].filter((record) => !isLive(record.view.status))
+    for (const record of ended.slice(0, Math.max(0, ended.length - ENDED_RUNS_KEPT))) {
+      runs.delete(record.view.id)
+    }
+  }
+
+  const untrack = (runId: string): void => {
+    const entry = lingering.get(runId)
+    if (!entry) return
+    if (entry.probe !== undefined) timers.clearTimeout(entry.probe)
+    lingering.delete(runId)
+  }
+
+  /** Follows a group left behind by an ended run until it is gone (probe every LINGER_PROBE_MS). */
+  const trackLingering = (runId: string, child: ChildProcess): void => {
+    const pid = child.pid
+    if (pid === undefined || !groupAlive(pid)) return
+    const entry: { child: ChildProcess; probe?: unknown } = { child }
+    const schedule = (): void => {
+      entry.probe = timers.setTimeout(() => {
+        entry.probe = undefined
+        if (groupAlive(pid)) schedule()
+        else untrack(runId)
+      }, LINGER_PROBE_MS)
+    }
+    lingering.set(runId, entry)
+    schedule()
+    while (lingering.size > LINGERING_GROUPS_MAX) untrack(lingering.keys().next().value!)
+  }
+
+  const finalise = (record: RunRecord, spawnFailed = false): void => {
+    if (record.finalised) return
+    record.finalised = true
+    // A stop's SIGKILL deadline stays armed: it goes to the whole group even though the leader
+    // has exited, so a TERM-proof descendant does not survive Stop (security CC-US001-L1).
+    if (record.killTimer !== undefined && !record.stopRequested) {
+      timers.clearTimeout(record.killTimer)
+      record.killTimer = undefined
+    }
+    if (record.closeTimer !== undefined) timers.clearTimeout(record.closeTimer)
+    const view = record.view
+    const code = record.exitCode ?? undefined
+    view.endedAt = now()
+    if (code !== undefined) view.exitCode = code
+    if (record.stopRequested) {
+      view.status = 'stopped'
+      view.summary = record.summaryText ?? SUMMARY_STOPPED
+    } else if (spawnFailed) {
+      view.status = 'failed'
+      view.summary = RUN_MESSAGES['spawn-failed']
+    } else if (code === 0) {
+      view.status = 'done'
+      view.summary = record.summaryText ?? SUMMARY_NO_RESULT
+    } else {
+      view.status = 'failed'
+      view.summary = record.summaryText ?? failedSummary(code)
+    }
+    logger.info('run ended', {
+      runId: view.id,
+      status: view.status,
+      exitCode: code ?? null,
+      durationMs: view.endedAt - view.startedAt
+    })
+    if (record.skipped > 0) {
+      logger.info('run stream lines skipped', { runId: view.id, skipped: record.skipped })
+    }
+    if (!spawnFailed && record.child) trackLingering(view.id, record.child)
+    record.resolveEnded()
+    prune()
+    emit()
+  }
+
+  const onLine = (record: RunRecord, line: string): void => {
+    const message = parseStreamLine(line)
+    if (!message) {
+      if (line.trim() !== '') record.skipped++
+      return
+    }
+    if (message.kind === 'init') {
+      if (record.sessionId !== undefined) return
+      record.sessionId = message.sessionId
+      emit()
+      return
+    }
+    if (message.text !== undefined) {
+      const summary = sanitizeSummary(message.text)
+      if (summary) record.summaryText = summary
+    }
+  }
+
+  const stop = (runId: string): boolean => {
+    const record = runs.get(runId)
+    if (!record || !isLive(record.view.status) || !record.child) return false
+    if (record.stopRequested) return true
+    record.stopRequested = true
+    kill(record.child, 'SIGTERM')
+    record.killTimer = timers.setTimeout(() => {
+      record.killTimer = undefined
+      // Whether or not the leader already exited: the rest of its group goes too.
+      if (record.child) kill(record.child, 'SIGKILL')
+    }, killGraceMs)
+    return true
+  }
+
+  return {
+    async start(input) {
+      const task = validateTask(input.task)
+      if (!task.ok) return refuse(task.error)
+      if (liveCount() + reserved >= maxConcurrent) return refuse('busy')
+      reserved++
+      let cli
+      try {
+        cli = await options.cli.resolve()
+      } finally {
+        reserved--
+      }
+      if (!cli.ok) return refuse(cli.reason === 'not-found' ? 'cli-not-found' : 'cli-unsupported')
+      // The CLI check is async: another start may have taken the slot meanwhile.
+      if (liveCount() >= maxConcurrent) return refuse('busy')
+
+      const id = newRunId()
+      let child: ChildProcess
+      try {
+        child = spawn(cli.path, buildRunArgs(task.task), {
+          cwd: input.cwd,
+          env: buildRunEnv(options.env ?? process.env, id, cli.envPath),
+          // Own process group, so stop reaches every descendant; never unref'd.
+          detached: true,
+          shell: false,
+          // stdin is /dev/null (the task is the argv prompt); stdout/stderr are pipes, so an app
+          // crash closes them and the CLI ends on its next write (ADR-010 risks).
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true
+        })
+      } catch (error) {
+        logger.warn('run spawn failed', { runId: id, code: errorCode(error) })
+        options.cli.invalidate()
+        return refuse('spawn-failed')
+      }
+
+      let resolveEnded = (): void => {}
+      const ended = new Promise<void>((resolve) => {
+        resolveEnded = resolve
+      })
+      const record: RunRecord = {
+        view: {
+          id,
+          projectName: sanitizeDisplay(basename(input.cwd), LIMITS.project) || '—',
+          status: 'starting',
+          startedAt: now()
+        },
+        child,
+        stopRequested: false,
+        exitCode: null,
+        exited: false,
+        finalised: false,
+        skipped: 0,
+        ended,
+        resolveEnded
+      }
+      runs.set(id, record)
+      logger.info('run started', { runId: id })
+
+      const lines = createLineSplitter(
+        STREAM_LINE_MAX_CHARS,
+        (line) => onLine(record, line),
+        () => record.skipped++
+      )
+      child.stdout?.setEncoding('utf8')
+      child.stdout?.on('data', (chunk: string) => lines.push(chunk))
+      child.stdout?.on('end', () => lines.end())
+      // stderr may hold paths or task text: drained, never shown or logged.
+      child.stderr?.resume()
+      child.once('spawn', () => {
+        if (record.view.status !== 'starting') return
+        record.view.status = 'running'
+        emit()
+      })
+      child.on('error', (error) => {
+        if (record.view.status === 'starting' && !record.exited) {
+          logger.warn('run spawn failed', { runId: id, code: errorCode(error) })
+          options.cli.invalidate()
+          record.exited = true
+          finalise(record, true)
+        }
+      })
+      child.once('exit', (code) => {
+        record.exited = true
+        record.exitCode = typeof code === 'number' ? code : null
+        // A descendant may keep the pipes open: finalise anyway after a short wait.
+        record.closeTimer = timers.setTimeout(() => {
+          lines.end()
+          finalise(record)
+        }, RUN_CLOSE_WAIT_MS)
+      })
+      child.once('close', (code) => {
+        if (!record.exited) {
+          record.exited = true
+          record.exitCode = typeof code === 'number' ? code : null
+        }
+        lines.end()
+        finalise(record)
+      })
+      emit()
+      return { ok: true, runId: id }
+    },
+    stop,
+    async stopAll() {
+      // Background jobs of ended runs: TERM now; killAllNow (process exit) sends the KILL.
+      for (const entry of lingering.values()) kill(entry.child, 'SIGTERM')
+      const live = [...runs.values()].filter((record) => isLive(record.view.status))
+      if (live.length === 0) return
+      for (const record of live) stop(record.view.id)
+      await new Promise<void>((resolve) => {
+        const timer = timers.setTimeout(resolve, killGraceMs + 500)
+        void Promise.all(live.map((record) => record.ended)).then(() => {
+          timers.clearTimeout(timer)
+          resolve()
+        })
+      })
+    },
+    killAllNow() {
+      const killed = new Set<ChildProcess>()
+      const killNow = (child: ChildProcess): void => {
+        if (killed.has(child)) return
+        killed.add(child)
+        kill(child, 'SIGKILL')
+      }
+      for (const record of runs.values()) {
+        if (!record.child) continue
+        const liveLeader = isLive(record.view.status) && !record.exited
+        if (liveLeader || record.killTimer !== undefined) killNow(record.child)
+      }
+      for (const entry of lingering.values()) killNow(entry.child)
+    },
+    list: () => [...runs.values()].map((record) => ({ ...record.view })),
+    isAppRun(sessionId) {
+      for (const record of runs.values()) if (record.sessionId === sessionId) return true
+      return false
+    },
+    liveCount,
+    onChange(listener) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+}
+
+function errorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code
+  return typeof code === 'string' && /^[A-Z0-9_]{1,32}$/.test(code) ? code : 'unknown'
+}
+
+/**
+ * A listed project key resolved in main: its real path and whether the user trusted it for app
+ * runs (ADR-011), or a refusal (`not-owned`: another user's folder) that never names the path.
+ */
+export type ProjectResolution =
+  { ok: true; path: string; trusted: boolean } | { ok: false; reason?: 'not-owned' }
+
+export interface ProjectResolver {
+  /** The folder behind a listed key, re-validated now (owner included). */
+  resolve: (key: string) => Promise<ProjectResolution>
+}
+
+const validKey = (key: unknown): key is string =>
+  typeof key === 'string' && key.length > 0 && key.length <= 64
+
+/**
+ * `runs:start` (IPC): checks the request shape and the task, resolves the project key to its
+ * folder (main-only) and starts the run. Refusals come back as results, never as throws.
+ */
+export async function handleStartRequest(
+  raw: unknown,
+  deps: { projects: ProjectResolver; manager: Pick<RunManager, 'start'> }
+): Promise<RunStartResult> {
+  const request = raw as Partial<Record<'projectKey' | 'task', unknown>> | null
+  const task = validateTask(
+    typeof request === 'object' && request !== null ? request.task : undefined
+  )
+  if (!task.ok) return { ok: false, error: task.error, message: RUN_MESSAGES[task.error] }
+  const key = request?.projectKey
+  if (!validKey(key)) {
+    return { ok: false, error: 'invalid-project', message: RUN_MESSAGES['invalid-project'] }
+  }
+  const project = await deps.projects.resolve(key)
+  if (!project.ok) {
+    const error = project.reason === 'not-owned' ? 'not-owned' : 'invalid-project'
+    return { ok: false, error, message: RUN_MESSAGES[error] }
+  }
+  // ADR-011: the first run in a folder waits for the user's explicit trust (renderer confirm →
+  // `projects:trust`); only `trusted === true` passes.
+  if (project.trusted !== true) {
+    return { ok: false, error: 'needs-trust', message: RUN_MESSAGES['needs-trust'] }
+  }
+  return deps.manager.start({ cwd: project.path, task: task.task })
+}
+
+/**
+ * `projects:trust` (IPC, ADR-011): the user confirmed the trust prompt for a listed key; main
+ * re-validates the folder (owner included) and records it. Refusals come back as results.
+ */
+export async function handleTrustRequest(
+  raw: unknown,
+  deps: {
+    projects: {
+      trust: (key: string) => Promise<{ ok: true } | { ok: false; reason?: 'not-owned' }>
+    }
+  }
+): Promise<ProjectTrustResult> {
+  const request = raw as Partial<Record<'projectKey', unknown>> | null
+  const key = typeof request === 'object' && request !== null ? request.projectKey : undefined
+  if (!validKey(key)) {
+    return { ok: false, error: 'invalid-project', message: RUN_MESSAGES['invalid-project'] }
+  }
+  const result = await deps.projects.trust(key)
+  if (result.ok) return { ok: true }
+  const error = result.reason === 'not-owned' ? 'not-owned' : 'invalid-project'
+  return { ok: false, error, message: RUN_MESSAGES[error] }
+}

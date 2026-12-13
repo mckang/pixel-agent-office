@@ -26,6 +26,8 @@ import {
   PREFS_FILE_NAME,
   PREFS_MAX_BYTES,
   REFUSED_PREFS,
+  TRUSTED_FOLDERS_MAX,
+  TRUSTED_PATH_MAX_CHARS,
   uiPrefsOf,
   validBounds,
   type Prefs
@@ -684,6 +686,72 @@ describe('office-life US-007: ambientLife / dayNight / sound', () => {
       expect(() => store.set(key, 'yes' as unknown as boolean)).toThrow(TypeError)
       expect(() => store.set(key, undefined)).toThrow(TypeError)
     }
+  })
+})
+
+describe('command-center ADR-011: commandTrusted (main-only trusted run folders)', () => {
+  const entry = (i: number): { path: string; dev: number; ino: number } => ({
+    path: `/Users/me/p${i}`,
+    dev: 16777231,
+    ino: 1000 + i
+  })
+
+  it('is stored, survives a reload, and is copied (never shared) by get()', () => {
+    const dir = tempDir()
+    const store = createPrefsStore({ dir })
+    store.set('commandTrusted', [entry(1), entry(2)])
+    const reloaded = createPrefsStore({ dir }).get()
+    expect(reloaded.commandTrusted).toEqual([entry(1), entry(2)])
+    reloaded.commandTrusted![0]!.path = '/x'
+    expect(store.get().commandTrusted![0]!.path).toBe('/Users/me/p1')
+    expect(modeOf(fileOf(dir))).toBe(0o600)
+    store.set('commandTrusted', undefined)
+    expect('commandTrusted' in createPrefsStore({ dir }).get()).toBe(false)
+  })
+
+  it('never reaches the renderer and is not a UI key', () => {
+    expect(isUiPrefKey('commandTrusted')).toBe(false)
+    expect(uiPrefsOf({ ...DEFAULT_PREFS, commandTrusted: [entry(1)] })).toEqual(DEFAULT_PREFS)
+  })
+
+  it('set refuses invalid lists', () => {
+    const store = createPrefsStore({ dir: tempDir() })
+    for (const bad of [
+      'x',
+      [{ path: 'relative', dev: 1, ino: 1 }],
+      [{ path: '/a\nb', dev: 1, ino: 1 }],
+      [{ path: '/a', dev: -1, ino: 1 }],
+      [{ path: '/a', dev: 1, ino: 1.5 }],
+      [{ path: `/${'x'.repeat(TRUSTED_PATH_MAX_CHARS)}`, dev: 1, ino: 1 }],
+      Array.from({ length: TRUSTED_FOLDERS_MAX + 1 }, (_, i) => entry(i))
+    ]) {
+      expect(() => store.set('commandTrusted', bad as Prefs['commandTrusted'])).toThrow(TypeError)
+    }
+  })
+
+  it('parse keeps valid entries only and at most the newest TRUSTED_FOLDERS_MAX', () => {
+    const list = [
+      { path: 'rel', dev: 1, ino: 1 },
+      ...Array.from({ length: TRUSTED_FOLDERS_MAX + 5 }, (_, i) => entry(i))
+    ]
+    const { prefs, dropped } = parsePrefs({ commandTrusted: list })
+    expect(prefs.commandTrusted).toHaveLength(TRUSTED_FOLDERS_MAX)
+    expect(prefs.commandTrusted![0]).toEqual(entry(5))
+    expect(dropped).toEqual([])
+    expect(parsePrefs({ commandTrusted: 'x' }).dropped).toEqual(['commandTrusted'])
+  })
+
+  it('a full list of maximal paths still fits under PREFS_MAX_BYTES', () => {
+    const dir = tempDir()
+    const store = createPrefsStore({ dir })
+    const long = Array.from({ length: TRUSTED_FOLDERS_MAX }, (_, i) => ({
+      path: `/${String(i).padStart(TRUSTED_PATH_MAX_CHARS - 1, 'd')}`,
+      dev: Number.MAX_SAFE_INTEGER,
+      ino: Number.MAX_SAFE_INTEGER
+    }))
+    store.set('commandTrusted', long)
+    expect(readFileSync(fileOf(dir)).length).toBeLessThanOrEqual(PREFS_MAX_BYTES)
+    expect(createPrefsStore({ dir }).get().commandTrusted).toHaveLength(TRUSTED_FOLDERS_MAX)
   })
 })
 

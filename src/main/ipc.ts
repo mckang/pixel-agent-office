@@ -12,6 +12,7 @@ import type { EventBus } from './eventBus'
 import type { HooksService } from './hooks/service'
 import type { Logger } from './logger'
 import type { MuteStore } from './mutes'
+import type { ProjectList } from './projects'
 import { isUiPrefKey, uiPrefsOf, type PrefsStore } from './prefs'
 import { createPushGate, type PushGate } from './pushGate'
 import { isAllowedNavigation } from './security'
@@ -20,6 +21,7 @@ import {
   VISIBILITY_MISMATCH_MESSAGE,
   type VisibilityTrigger
 } from './windowVisibility'
+import { handleStartRequest, handleTrustRequest, type RunManager } from './runs/manager'
 import { toSnapshot } from './state/snapshot'
 import type { StateStore } from './state/store'
 import type { TenxBoardService } from './tenx/service'
@@ -46,6 +48,15 @@ export interface IpcOptions {
    * re-pushed like a mute change, and it polls only while an app window is visible.
    */
   tenx?: Pick<TenxBoardService, 'board' | 'onChange' | 'setVisible' | 'onPoll'>
+  /**
+   * App-started runs (command-center US-001): `pixel:runs-start` / `pixel:projects-list` /
+   * `pixel:projects-trust` (ADR-011); the
+   * runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
+   */
+  runs?: {
+    manager: Pick<RunManager, 'start' | 'list' | 'isAppRun' | 'onChange'>
+    projects: Pick<ProjectList, 'list' | 'resolve' | 'trust'>
+  }
 }
 
 export interface IpcPushes {
@@ -70,7 +81,8 @@ export function registerIpc({
   counters,
   prefs,
   mutes,
-  tenx
+  tenx,
+  runs
 }: IpcOptions): IpcPushes {
   /**
    * Invoke handler that only answers the app's own page. `onTrusted` runs first, with the sender,
@@ -100,8 +112,19 @@ export function registerIpc({
   handleTrusted(IPC_CHANNELS.hooksDismissTokenNotice, (...args) =>
     hooks.dismissTokenNotice(...args)
   )
+  if (runs) {
+    // The renderer gets keys and display names; the key is resolved to its folder here.
+    handleTrusted(IPC_CHANNELS.projectsList, () => runs.projects.list())
+    handleTrusted(IPC_CHANNELS.runsStart, (request) =>
+      handleStartRequest(request, { projects: runs.projects, manager: runs.manager })
+    )
+    // ADR-011: the user's explicit "Trust & Run" for a listed key; main records the folder.
+    handleTrusted(IPC_CHANNELS.projectsTrust, (request) =>
+      handleTrustRequest(request, { projects: runs.projects })
+    )
+  }
   const snapshotOf = (current: OfficeState): OfficeState =>
-    toSnapshot(current, mutes.isMuted, tenx?.board())
+    toSnapshot(current, mutes.isMuted, tenx?.board(), runs?.manager)
   // US-006 / OL-SRE-7: the renderer asks on show, so its window's real state is checked first; a
   // visible window the gate thought hidden gets its snapshot, replay and live pushes again.
   handleTrusted(
@@ -156,6 +179,8 @@ export function registerIpc({
   mutes.onChange(() => pushState(state.getState()))
   // Same for a 10x board change (file edited, project appeared / left).
   tenx?.onChange(() => pushState(state.getState()))
+  // And for a run change (started, running, session mapped, ended).
+  runs?.manager.onChange(() => pushState(state.getState()))
   // A board poll tick re-checks too: a window hidden without a `hide` event stops polling (TX-3).
   tenx?.onPoll(() => windows.reconcileAll('poll'))
 

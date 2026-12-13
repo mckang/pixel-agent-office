@@ -74,6 +74,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'getPrefs',
       'getState',
       'getStatus',
+      // command-center US-001: recent project keys / names and run start (trusted IPC).
+      'listProjects',
       // E2E runs pin the lighting to noon (PIXEL_OFFICE_LOCAL_TIME=720, scene gate only;
       // office-life US-005); absent in normal runs.
       'localTime',
@@ -87,6 +89,9 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv); absent in normal runs (US-006).
       'sceneProbe',
       'setPref',
+      'startRun',
+      // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
+      'trustProject',
       'version'
     ],
     apiFrozen: true
