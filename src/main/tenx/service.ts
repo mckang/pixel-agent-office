@@ -100,6 +100,12 @@ export interface TenxBoardService {
   board: () => TenxBoard | undefined
   /** Called after the model changed; returns an unsubscribe. */
   onChange: (listener: () => void) => () => void
+  /**
+   * Called at each poll tick before any file access (maintenance US-006: main re-checks the real
+   * window state here, so a hide that sent no event stops polling). A listener may call
+   * `setVisible(false)`; the tick then does nothing. Returns an unsubscribe.
+   */
+  onPoll: (listener: () => void) => () => void
   /** Stops polling for good (quit). */
   stop: () => void
 }
@@ -135,6 +141,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
   const timers = options.timers ?? defaultTimers
   const pollMs = options.pollMs ?? TENX_POLL_MS
   const listeners = new Set<() => void>()
+  const pollListeners = new Set<() => void>()
   /** By root: projects that stay keep their place, new ones are appended (first-seen order). */
   let entries = new Map<string, Entry>()
   /** Session cwd → its project root (null: none). Only live cwds are kept. */
@@ -432,6 +439,16 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     if (timer !== undefined || !visible || disabled || stopped) return
     timer = timers.setTimeout(() => {
       timer = undefined
+      for (const listener of [...pollListeners]) {
+        try {
+          listener()
+        } catch {
+          // Fixed text only (TX-5: no paths in tenx log lines).
+          logger.warn('tenx board poll listener failed')
+        }
+      }
+      // Found hidden: setVisible(false) stopped polling; the next show starts it again.
+      if (!visible || disabled || stopped) return
       // A tick that finds the previous one still running (slow volume) is skipped.
       const work = running ? Promise.resolve() : refresh(false)
       void work.finally(schedule)
@@ -458,6 +475,12 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
+      }
+    },
+    onPoll(listener) {
+      pollListeners.add(listener)
+      return () => {
+        pollListeners.delete(listener)
       }
     },
     stop() {

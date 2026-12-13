@@ -684,3 +684,54 @@ describe('TenxBoardService on the real filesystem', () => {
     expect(logger.lines.join('\n')).not.toContain(basename(root))
   })
 })
+
+describe('TenxBoardService poll hook (maintenance US-006)', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('runs the poll listeners at each tick before any file access', async () => {
+    const { files, service } = setup()
+    files.set(CWD_A, {})
+    const seen: number[] = []
+    service.onPoll(() => seen.push(files.stats.length))
+    service.setVisible(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen).toEqual([]) // the show refresh is not a tick
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS * 2)
+    expect(seen).toEqual([1, 2])
+    expect(files.stats).toHaveLength(3)
+  })
+
+  it('a listener that finds the window hidden stops the tick: no stat, no read, no timer (TX-3)', async () => {
+    const { files, service } = setup()
+    files.set(CWD_A, {})
+    service.onPoll(() => service.setVisible(false))
+    service.setVisible(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(files.stats).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS * 5)
+    expect(files.stats).toHaveLength(1)
+    expect(files.reads).toHaveLength(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a throwing listener logs one fixed line per tick and polling goes on', async () => {
+    const { files, service, logger } = setup()
+    files.set(CWD_A, {})
+    const off = service.onPoll(() => {
+      throw new Error(`boom ${CWD_A}`)
+    })
+    service.setVisible(true)
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
+    expect(files.stats).toHaveLength(2)
+    expect(logger.lines).toContain('warn tenx board poll listener failed')
+    expect(logger.lines.join('\n')).not.toContain('secret-user')
+    off()
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
+    expect(logger.lines.filter((l) => l.includes('poll listener failed'))).toHaveLength(1)
+  })
+})
