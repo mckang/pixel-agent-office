@@ -42,8 +42,22 @@ export type DenyReason = keyof typeof DENY_MESSAGES
 
 /** Tools whose permission answer needs `updatedInput`, which the app never returns. */
 const NEEDS_UPDATED_INPUT = new Set(['AskUserQuestion', 'ExitPlanMode'])
-/** tool_input fields previewed, first string wins. */
+/** tool_input fields previewed for the tools that have one, first string wins. */
 const PREVIEW_FIELDS = ['command', 'file_path', 'url', 'pattern'] as const
+/** Tools whose PREVIEW_FIELDS value is what the user needs to see (sec CC-EPIC-L2). */
+const FIELD_TOOLS = new Set([
+  'Bash',
+  'Read',
+  'Glob',
+  'Grep',
+  'LS',
+  'WebFetch',
+  'NotebookRead',
+  'BashOutput',
+  'KillShell'
+])
+/** Longest file path part of a Write / Edit preview; the rest of the budget shows the content. */
+const PREVIEW_PATH_MAX_CHARS = 120
 
 export interface PermissionDecision {
   hookSpecificOutput: {
@@ -101,37 +115,154 @@ export function toolNameOf(payload: Record<string, unknown>): string {
 
 /**
  * `text` when it fits in `max` UTF-16 units; else its head and its last PREVIEW_TAIL_CHARS units
- * joined by ` … `, followed by `(N chars)` (N = code points of the whole text), in at most `max`
- * units. Never splits a surrogate pair.
+ * (fewer when `max` is small: at most half of what is left after the marker) joined by ` … `,
+ * followed by `(N chars)` (N = code points of the whole text), in at most `max` units. Never
+ * splits a surrogate pair.
  */
 export function capPreview(text: string, max = APPROVAL_PREVIEW_MAX_CHARS): string {
   if (text.length <= max) return text
   const marker = ` (${Array.from(text).length} chars)`
-  const headUnits = max - PREVIEW_CUT.length - PREVIEW_TAIL_CHARS - marker.length
+  const room = Math.max(0, max - PREVIEW_CUT.length - marker.length)
+  const tailUnits = Math.min(PREVIEW_TAIL_CHARS, Math.floor(room / 2))
+  const headUnits = room - tailUnits
   const head = text.slice(0, pairSafeEnd(text, headUnits)).trimEnd()
-  const tail = text.slice(pairSafeStart(text, text.length - PREVIEW_TAIL_CHARS)).trimStart()
+  const tail = text.slice(pairSafeStart(text, text.length - tailUnits)).trimStart()
   return `${head}${PREVIEW_CUT}${tail}${marker}`
 }
 
+/** Shown when a tool's input has nothing the card can show (sec CC-EPIC-L2). */
+export const INPUT_NOT_SHOWN = 'Input not shown — Deny if unsure'
+/** Shown for a Write / Edit whose new text is empty. */
+export const EMPTY_TEXT = '(empty)'
+/** Joins the `key: value` pairs of a generic preview. */
+export const PAIR_SEPARATOR = ' · '
+
+/** A whole value cleaned for display (nothing cut before cleaning; the body is ≤ 64 KiB). */
+const clean = (value: string): string => sanitizeDisplay(value, value.length)
+
+/** `record[field]` when it is a string, else undefined. */
+function stringField(record: Record<string, unknown>, field: string): string | undefined {
+  const value = Object.hasOwn(record, field) ? record[field] : undefined
+  return typeof value === 'string' ? value : undefined
+}
+
+/** Lines of a file body as written: 0 for '', a final newline does not start another line. */
+function lineCountOf(content: string): number {
+  if (content === '') return 0
+  let lines = 1
+  for (let i = content.indexOf('\n'); i !== -1; i = content.indexOf('\n', i + 1)) lines++
+  return content.endsWith('\n') ? lines - 1 : lines
+}
+
+/** The first non-empty PREVIEW_FIELDS value (cleaned and capped), or undefined when none. */
+function fieldPreview(record: Record<string, unknown>): string | undefined {
+  for (const field of PREVIEW_FIELDS) {
+    const value = stringField(record, field)
+    if (value === undefined || value === '') continue
+    const text = clean(value)
+    return text === '' ? UNPRINTABLE_PREVIEW : capPreview(text)
+  }
+  return undefined
+}
+
 /**
- * Display preview of the tool input: the first non-empty string among command / file_path / url
- * / pattern, cleaned as a whole (control, format, bidi and zero-width characters removed,
- * whitespace runs — newlines included — collapsed to one space; the body is already ≤ 64 KiB, so
- * nothing is cut before cleaning), then capped by `capPreview` (head + tail + length marker
- * whenever anything is left out, sec L1 / QA F1). A value with nothing printable shows
- * UNPRINTABLE_PREVIEW. '' when there is no such field.
+ * `<path><label>: <text>` in at most APPROVAL_PREVIEW_MAX_CHARS: the path (≤ 120, head + tail
+ * when longer) and label first, the text head + tail in the rest. Undefined without a path.
+ */
+function pathAndText(path: string | undefined, label: string, text: string): string | undefined {
+  if (path === undefined) return undefined
+  const cleanPath = clean(path)
+  if (cleanPath === '') return undefined
+  const head = `${capPreview(cleanPath, PREVIEW_PATH_MAX_CHARS)}${label}`
+  const body = clean(text)
+  const shown = text === '' ? EMPTY_TEXT : body === '' ? UNPRINTABLE_PREVIEW : body
+  return `${head}: ${capPreview(shown, APPROVAL_PREVIEW_MAX_CHARS - head.length - 2)}`
+}
+
+/** Write: path, `(N lines)` and the content's head + tail. */
+function writePreview(record: Record<string, unknown>): string | undefined {
+  const content = stringField(record, 'content') ?? ''
+  const lines = lineCountOf(content)
+  return pathAndText(
+    stringField(record, 'file_path'),
+    ` (${lines} ${lines === 1 ? 'line' : 'lines'})`,
+    content
+  )
+}
+
+/** Edit: path and the new text's head + tail. */
+function editPreview(record: Record<string, unknown>): string | undefined {
+  return pathAndText(stringField(record, 'file_path'), '', stringField(record, 'new_string') ?? '')
+}
+
+/** MultiEdit: path, `(N edits)` and every edit's new text, joined, head + tail. */
+function multiEditPreview(record: Record<string, unknown>): string | undefined {
+  const edits = Object.hasOwn(record, 'edits') ? record.edits : undefined
+  if (!Array.isArray(edits)) return editPreview(record)
+  const texts = edits.map((edit) =>
+    typeof edit === 'object' && edit !== null && !Array.isArray(edit)
+      ? (stringField(edit as Record<string, unknown>, 'new_string') ?? '')
+      : ''
+  )
+  const label = ` (${edits.length} ${edits.length === 1 ? 'edit' : 'edits'})`
+  return pathAndText(
+    stringField(record, 'file_path'),
+    label,
+    texts.every((t) => t === '') ? '' : texts.join(PAIR_SEPARATOR)
+  )
+}
+
+/**
+ * Any other tool (MCP tools included): `key: value` for each string field with something
+ * printable, keys in code-unit order (stable whatever order the payload used), cleaned, joined
+ * and capped as one text (head + tail + length marker). Undefined when no field is printable.
+ */
+function pairsPreview(record: Record<string, unknown>): string | undefined {
+  const pairs: string[] = []
+  for (const key of Object.keys(record).sort()) {
+    const value = record[key]
+    if (typeof value !== 'string') continue
+    const name = clean(key)
+    const text = clean(value)
+    if (text === '') continue
+    pairs.push(`${name === '' ? '?' : name}: ${text}`)
+  }
+  return pairs.length === 0 ? undefined : capPreview(pairs.join(PAIR_SEPARATOR))
+}
+
+/** Preview builders of the tools that need more than PREVIEW_FIELDS (sec CC-EPIC-L2). */
+const TOOL_PREVIEWS: Record<string, (record: Record<string, unknown>) => string | undefined> = {
+  Write: writePreview,
+  Edit: editPreview,
+  MultiEdit: multiEditPreview
+}
+
+/**
+ * Display preview of the tool input, one line of at most APPROVAL_PREVIEW_MAX_CHARS (sec L1 /
+ * QA F1, per tool since sec CC-EPIC-L2). Every value is cleaned as a whole (control, format, bidi
+ * and zero-width characters removed, whitespace runs — newlines included — collapsed to one
+ * space; the body is already ≤ 64 KiB, so nothing is cut before cleaning), then capped with
+ * head + tail + length marker whenever anything is left out.
+ * - Write: `<file_path> (N lines): <content>`; Edit: `<file_path>: <new_string>`; MultiEdit:
+ *   `<file_path> (N edits): <new_string> · …`.
+ * - Bash, Read, Glob, Grep, WebFetch and the like: the first non-empty command / file_path / url
+ *   / pattern; a value with nothing printable shows UNPRINTABLE_PREVIEW.
+ * - Any other tool, or one of the above without its fields: `key: value` pairs of the string
+ *   fields.
+ * - Nothing printable at all: INPUT_NOT_SHOWN, so the card never looks complete when it is not.
+ * Never logged.
  */
 export function previewOf(payload: Record<string, unknown>): string {
   const input = Object.hasOwn(payload, 'tool_input') ? payload.tool_input : undefined
-  if (typeof input !== 'object' || input === null || Array.isArray(input)) return ''
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return INPUT_NOT_SHOWN
   const record = input as Record<string, unknown>
-  for (const field of PREVIEW_FIELDS) {
-    const value = Object.hasOwn(record, field) ? record[field] : undefined
-    if (typeof value !== 'string' || value === '') continue
-    const text = sanitizeDisplay(value, value.length)
-    return text === '' ? UNPRINTABLE_PREVIEW : capPreview(text)
-  }
-  return ''
+  const tool = Object.hasOwn(payload, 'tool_name') ? payload.tool_name : undefined
+  const name = typeof tool === 'string' ? tool : ''
+  const special = Object.hasOwn(TOOL_PREVIEWS, name) ? TOOL_PREVIEWS[name] : undefined
+  const preview =
+    (special ? special(record) : FIELD_TOOLS.has(name) ? fieldPreview(record) : undefined) ??
+    pairsPreview(record)
+  return preview ?? INPUT_NOT_SHOWN
 }
 
 /** The request's tool-use id, if it has a usable one (absent in the real CLI's PermissionRequest). */

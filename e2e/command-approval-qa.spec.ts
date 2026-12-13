@@ -204,7 +204,9 @@ test('QA: hostile tool input and tool name reach the card as sanitised, capped t
   await expect(card).toHaveCount(1)
   const preview = (await card.getByTestId('approval-preview').textContent()) ?? ''
   expect(preview).not.toMatch(FORBIDDEN)
-  expect(preview.startsWith('echo Z')).toBe(true)
+  // INT-5 (sec CC-EPIC-L2): the tool is not `Bash` (its name has a bidi mark), so the card shows
+  // its string fields as `key: value`.
+  expect(preview.startsWith('command: echo Z')).toBe(true)
   // Fix r1 (sec L1): a cut shows head + ' … ' + tail + '(N chars)' (was head + '…').
   expect(preview).toContain(' … ')
   expect(preview).toMatch(/a{50} \(\d+ chars\)$/)

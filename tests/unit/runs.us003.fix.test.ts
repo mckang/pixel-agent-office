@@ -17,6 +17,7 @@ import {
   capWithMark,
   createApprovals,
   PREVIEW_TAIL_CHARS,
+  INPUT_NOT_SHOWN,
   previewOf,
   toolNameOf,
   UNPRINTABLE_PREVIEW
@@ -91,7 +92,8 @@ describe('previewOf: no pre-slice, head + tail + marker, unprintable placeholder
     }
     // An empty value is skipped (the next field is used), as before.
     expect(previewOf(payload({ command: '', file_path: '/a/b' }))).toBe('/a/b')
-    expect(previewOf(payload({ command: '' }))).toBe('')
+    // INT-5 (sec CC-EPIC-L2): nothing to show is marked, never a blank preview.
+    expect(previewOf(payload({ command: '' }))).toBe(INPUT_NOT_SHOWN)
   })
 
   it('random hostile input: always ≤ 300, clean, marked when cut', () => {

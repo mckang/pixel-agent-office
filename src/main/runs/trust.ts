@@ -21,6 +21,13 @@ export interface TrustStore {
   trust: (folder: FolderIdentity) => void
   /** Drops any entry for `path` (e.g. its owner changed). */
   forget: (path: string) => void
+  /** Copies of the stored entries (oldest first), for pruning (QA EPIC I1). */
+  list: () => FolderIdentity[]
+  /**
+   * Drops exactly these entries (same path, dev and ino). Filters what is stored now, so a
+   * folder trusted meanwhile is kept.
+   */
+  drop: (stale: readonly FolderIdentity[]) => void
 }
 
 export interface TrustStorage {
@@ -56,6 +63,18 @@ export function createTrustStore(storage: TrustStorage, max = TRUSTED_FOLDERS_MA
     forget(path) {
       const list = entries()
       const next = without(list, path)
+      if (next.length !== list.length) storage.save(next)
+    },
+    list: () => entries().map((entry) => ({ path: entry.path, dev: entry.dev, ino: entry.ino })),
+    drop(stale) {
+      if (stale.length === 0) return
+      const list = entries()
+      const next = list.filter(
+        (entry) =>
+          !stale.some(
+            (gone) => gone.path === entry.path && gone.dev === entry.dev && gone.ino === entry.ino
+          )
+      )
       if (next.length !== list.length) storage.save(next)
     }
   }

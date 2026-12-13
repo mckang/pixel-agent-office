@@ -195,10 +195,17 @@ test('QA: hostile remembered prefs + full trusted list at launch → only the va
     .toEqual([chosen])
   const prefs = JSON.parse(readFileSync(join(dir, 'preferences.json'), 'utf8')) as {
     hideTargets?: boolean
-    commandTrusted?: unknown[]
   }
   expect(prefs.hideTargets).not.toBe(true)
-  expect(prefs.commandTrusted).toHaveLength(50)
+  // INT-5 (QA EPIC I1): the 50 trusted entries name missing folders, so the listing pruned them.
+  await expect
+    .poll(() => {
+      const now = JSON.parse(readFileSync(join(dir, 'preferences.json'), 'utf8')) as {
+        commandTrusted?: unknown[]
+      }
+      return now.commandTrusted?.length ?? 0
+    })
+    .toBe(0)
   // First Run in the remembered folder asks for trust (ADR-011 decision 4); Cancel runs nothing.
   await projectSelect(window).selectOption({ label: `…/${CHOSEN}` })
   await window.getByLabel('Task', { exact: true }).fill('qa task')

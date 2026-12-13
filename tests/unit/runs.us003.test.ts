@@ -30,6 +30,7 @@ import {
   denyResponse,
   handleDecideRequest,
   MAX_PENDING_PER_RUN,
+  INPUT_NOT_SHOWN,
   previewOf,
   type Approvals,
   type PermissionDecision
@@ -643,9 +644,10 @@ describe('approvals (approvals.ts)', () => {
     )
     expect(previewOf(payloadOf({ tool_input: { pattern: '**/*.ts' } }))).toBe('**/*.ts')
     expect(previewOf(payloadOf({ tool_input: { command: 42, file_path: '/f' } }))).toBe('/f')
-    expect(previewOf(payloadOf({ tool_input: { other: 'x' } }))).toBe('')
-    expect(previewOf(payloadOf({ tool_input: 'rm -rf /' }))).toBe('')
-    expect(previewOf({ tool_name: 'Bash' })).toBe('')
+    // INT-5 (sec CC-EPIC-L2): other string fields as `key: value`; nothing to show is marked.
+    expect(previewOf(payloadOf({ tool_input: { other: 'x' } }))).toBe('other: x')
+    expect(previewOf(payloadOf({ tool_input: 'rm -rf /' }))).toBe(INPUT_NOT_SHOWN)
+    expect(previewOf({ tool_name: 'Bash' })).toBe(INPUT_NOT_SHOWN)
     const long = previewOf(payloadOf({ tool_input: { command: 'x'.repeat(10_000) } }))
     expect(long).toHaveLength(APPROVAL_PREVIEW_MAX_CHARS)
     expect(long).toBe(`${'x'.repeat(183)} … ${'x'.repeat(100)} (10000 chars)`)

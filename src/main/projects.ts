@@ -327,6 +327,24 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
     if (next.length !== now.length) remembered.save(next)
   }
 
+  /**
+   * Drops trusted folders that are gone, replaced, moved or now another user's (QA EPIC I1), so
+   * the paths of deleted folders do not stay in prefs until the cap evicts them. Such an entry
+   * could never match again anyway (real path + dev/ino). Logs reasons only, never a path.
+   */
+  const pruneTrust = async (): Promise<void> => {
+    const store = options.trust
+    if (!store) return
+    const stale: FolderIdentity[] = []
+    for (const entry of store.list()) {
+      const reason = staleReasonOf(entry, await usable(entry.path))
+      if (!reason) continue
+      stale.push(entry)
+      logger.warn('trusted folder dropped', { reason })
+    }
+    store.drop(stale)
+  }
+
   /** Stale remembered entries (with their reason) among `entries`. */
   const staleOf = async (
     entries: readonly RememberedFolder[]
@@ -410,6 +428,7 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       found.push({ path: folder.path, remembered: entry })
     }
     prune(stale)
+    await pruneTrust()
     for (const cwd of [...recent]) {
       let root: string | undefined
       try {

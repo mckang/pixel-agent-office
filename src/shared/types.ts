@@ -455,8 +455,10 @@ export interface ApprovalView {
   /** Tool name (sanitised, ≤ 64 chars). */
   tool: string
   /**
-   * The tool input's command / file path / URL / pattern, control and bidi characters removed,
-   * ≤ APPROVAL_PREVIEW_MAX_CHARS; '' when the input has none of them.
+   * One-line summary of the tool input, per tool (command / path / URL / pattern; Write and Edit
+   * path plus content head and tail; other tools `key: value` pairs), control and bidi characters
+   * removed, ≤ APPROVAL_PREVIEW_MAX_CHARS; a fixed "Input not shown — Deny if unsure" when nothing
+   * printable is left.
    */
   preview: string
   /** Main clock (ms since the epoch) when the request is denied for lack of an answer. */
