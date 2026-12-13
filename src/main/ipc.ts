@@ -27,7 +27,8 @@ import {
   handleTrustRequest,
   type RunManager
 } from './runs/manager'
-import { toSnapshot } from './state/snapshot'
+import { handleDecideRequest, type Approvals } from './runs/approvals'
+import { toSnapshot, type RunsSnapshotSource } from './state/snapshot'
 import type { StateStore } from './state/store'
 import type { TenxBoardService } from './tenx/service'
 
@@ -60,6 +61,11 @@ export interface IpcOptions {
   runs?: {
     manager: Pick<RunManager, 'start' | 'stop' | 'list' | 'isAppRun' | 'onChange'>
     projects: Pick<ProjectList, 'list' | 'resolve' | 'trust'>
+    /**
+     * US-003: pending approvals ride in each run's view (`pending`), a change is re-pushed, and
+     * `pixel:runs-decide` answers one of them.
+     */
+    approvals?: Pick<Approvals, 'decide' | 'pendingFor' | 'onChange'>
   }
 }
 
@@ -130,9 +136,28 @@ export function registerIpc({
     handleTrusted(IPC_CHANNELS.projectsTrust, (request) =>
       handleTrustRequest(request, { projects: runs.projects })
     )
+    // US-003: the user's Allow / Deny, the only way a pending approval is allowed.
+    const approvals = runs.approvals
+    if (approvals) {
+      handleTrusted(IPC_CHANNELS.runsDecide, async (request) =>
+        handleDecideRequest(request, { approvals })
+      )
+    }
+  }
+  const runsSource: RunsSnapshotSource | undefined = runs && {
+    list: () => {
+      const views = runs.manager.list()
+      const approvals = runs.approvals
+      if (!approvals) return views
+      return views.map((view) => {
+        const pending = approvals.pendingFor(view.id)
+        return pending.length > 0 ? { ...view, pending } : view
+      })
+    },
+    isAppRun: (sessionId) => runs.manager.isAppRun(sessionId)
   }
   const snapshotOf = (current: OfficeState): OfficeState =>
-    toSnapshot(current, mutes.isMuted, tenx?.board(), runs?.manager)
+    toSnapshot(current, mutes.isMuted, tenx?.board(), runsSource)
   // US-006 / OL-SRE-7: the renderer asks on show, so its window's real state is checked first; a
   // visible window the gate thought hidden gets its snapshot, replay and live pushes again.
   handleTrusted(
@@ -189,6 +214,8 @@ export function registerIpc({
   tenx?.onChange(() => pushState(state.getState()))
   // And for a run change (started, running, session mapped, ended).
   runs?.manager.onChange(() => pushState(state.getState()))
+  // And for an approval change (request arrived, answered, timed out, denied on stop).
+  runs?.approvals?.onChange(() => pushState(state.getState()))
   // A board poll tick re-checks too: a window hidden without a `hide` event stops polling (TX-3).
   tenx?.onPoll(() => windows.reconcileAll('poll'))
 

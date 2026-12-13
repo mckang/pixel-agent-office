@@ -97,3 +97,23 @@ export function testRunIdleMsFor(
   const ms = Number(text)
   return ms >= 100 && ms <= 3_600_000 ? ms : undefined
 }
+
+/**
+ * Approval timeout (ms) of app-started runs for E2E (command-center US-003 AC3: deny after 5 min),
+ * so a test sees the timeout denial in seconds. Same gate as TEST_CLAUDE_ENV: unpackaged with the
+ * scene probe on only; a packaged app always uses the 5 min default.
+ */
+export const TEST_APPROVAL_TIMEOUT_ENV = 'PIXEL_OFFICE_TEST_APPROVAL_TIMEOUT_MS'
+
+/** `TEST_APPROVAL_TIMEOUT_ENV` as whole ms (100 – 3 600 000) when it applies, else undefined. */
+export function testApprovalTimeoutMsFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): number | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const text = env[TEST_APPROVAL_TIMEOUT_ENV]?.trim() ?? ''
+  if (!/^\d{3,7}$/.test(text)) return undefined
+  const ms = Number(text)
+  return ms >= 100 && ms <= 3_600_000 ? ms : undefined
+}

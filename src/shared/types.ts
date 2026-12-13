@@ -109,6 +109,11 @@ export interface PixelOfficeApi {
    * 1.5 s. A no-op for an unknown or ended run; never throws for refusals.
    */
   readonly stopRun: (request: RunStopRequest) => Promise<RunStopResult>
+  /**
+   * Answers a pending approval of an app-started run (command-center US-003): Allow or Deny for
+   * one request id. A no-op for an unknown or already answered request; never throws for refusals.
+   */
+  readonly decideRun: (request: RunDecideRequest) => Promise<RunDecideResult>
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -425,6 +430,46 @@ export interface RunView {
    * US-004 AC3): possibly stuck. Never killed automatically; cleared by any output or event.
    */
   stuck?: true
+  /**
+   * Permission requests of this live run waiting for the user (command-center US-003), oldest
+   * first. Absent when there are none.
+   */
+  pending?: ApprovalView[]
+  /**
+   * The run's Claude Code session id once its stream-json `init` arrived (design §2): the
+   * approval card sits on that session's character. Absent before `init`.
+   */
+  sessionId?: string
+}
+
+/** One pending permission request of an app-started run, as its approval card shows it. */
+export interface ApprovalView {
+  /** Opaque id from main; `decideRun` names it. */
+  requestId: string
+  /** Tool name (sanitised, ≤ 64 chars). */
+  tool: string
+  /**
+   * The tool input's command / file path / URL / pattern, control and bidi characters removed,
+   * ≤ APPROVAL_PREVIEW_MAX_CHARS; '' when the input has none of them.
+   */
+  preview: string
+  /** Main clock (ms since the epoch) when the request is denied for lack of an answer. */
+  deadline: number
+}
+
+/** Longest tool input preview on an approval card (design §4). */
+export const APPROVAL_PREVIEW_MAX_CHARS = 300
+
+/** `decideRun` argument: the user's Allow or Deny for one pending request. */
+export interface RunDecideRequest {
+  runId: string
+  requestId: string
+  decision: 'allow' | 'deny'
+}
+
+/** `ok: false` when there was no such pending request (nothing was answered). */
+export interface RunDecideResult {
+  ok: boolean
 }
 
 /** Idle limit of a run before the panel suggests Stop (ADR-010 decision 6). */
@@ -468,6 +513,7 @@ export type RunStartError =
   | 'cli-unsupported'
   | 'spawn-failed'
   | 'folder-changed'
+  | 'closing'
 
 export type RunStartResult =
   { ok: true; runId: string } | { ok: false; error: RunStartError; message: string }
@@ -573,7 +619,9 @@ export const IPC_CHANNELS = {
   /** renderer -> main (invoke, `ProjectTrustRequest`): returns `ProjectTrustResult` (ADR-011) */
   projectsTrust: 'pixel:projects-trust',
   /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
-  runsStop: 'pixel:runs-stop'
+  runsStop: 'pixel:runs-stop',
+  /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */
+  runsDecide: 'pixel:runs-decide'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

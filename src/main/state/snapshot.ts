@@ -78,6 +78,15 @@ function runSnapshot(run: RunView): RunView {
   if (run.exitCode !== undefined) out.exitCode = run.exitCode
   if (run.summary !== undefined) out.summary = run.summary
   if (run.stuck === true) out.stuck = true
+  if (typeof run.sessionId === 'string' && run.sessionId !== '') out.sessionId = run.sessionId
+  if (run.pending && run.pending.length > 0) {
+    out.pending = run.pending.map((approval) => ({
+      requestId: approval.requestId,
+      tool: approval.tool,
+      preview: approval.preview,
+      deadline: approval.deadline
+    }))
+  }
   return out
 }
 

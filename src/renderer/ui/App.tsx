@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { usePanelApprovalCount } from './approvalHooks'
+import { drawerToggleLabel } from './approvalModel'
 import { CommandPanel } from './CommandPanel'
 import { DebugLog } from './DebugLog'
 import { DetailPanel } from './DetailPanel'
@@ -29,6 +31,9 @@ export function App(): React.JSX.Element {
   }, [])
 
   const closeDrawer = useCallback(() => setOpen(false), [setOpen])
+  // command-center US-003 (QA F4): approval cards waiting in the closed panel mark the toggle.
+  const panelApprovals = usePanelApprovalCount()
+  const toggleAttention = !drawerOpen && panelApprovals > 0
 
   // Compact window (US-007 AC2): office only, so the drawer closes when compact turns on. The
   // first value seen is the starting state, not a transition (QA US-007 m3: starting compact
@@ -87,14 +92,15 @@ export function App(): React.JSX.Element {
         <button
           ref={toggleRef}
           type="button"
-          className="drawer-toggle"
-          aria-label="Toggle panels"
-          title="Panels (⌘\)"
+          className={toggleAttention ? 'drawer-toggle drawer-toggle-attention' : 'drawer-toggle'}
+          aria-label={drawerToggleLabel(panelApprovals, drawerOpen)}
+          title={toggleAttention ? 'Panels (⌘\\) — approval waiting' : 'Panels (⌘\\)'}
           aria-expanded={drawerOpen}
           aria-controls={DRAWER_ID}
+          data-testid="drawer-toggle"
           onClick={() => setOpen(!openRef.current)}
         >
-          ≡
+          ≡{toggleAttention && <span className="drawer-toggle-badge" aria-hidden="true" />}
         </button>
       </div>
       <footer className="status-bar">

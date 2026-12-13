@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PROJECT_TRUST_WARNING, type OfficeState, type ProjectOption } from '../../shared/types'
+import { ApprovalCard } from './ApprovalCard'
+import { useAnchored } from './approvalHooks'
+import { APPROVAL_IN_OFFICE_TEXT, approvalCards, type ApprovalCardModel } from './approvalModel'
 import { projectLabel, runGate, runRows, STUCK_HINT } from './commandModel'
 import { stateFeed } from './sharedStateFeed'
 
@@ -17,6 +20,10 @@ import { stateFeed } from './sharedStateFeed'
  *
  * Supervision (US-004): each live run has a Stop button (main TERMs, then KILLs its process
  * group; the row turns `stopped`), and a run main flags as possibly stuck shows a Stop hint.
+ *
+ * Approvals (US-003): a run waiting for an answer whose character is not in the office (no
+ * session yet, or no hook events) shows its approval card under its row; when the character is
+ * in the office the card stands on it and the row only says so.
  */
 export function CommandPanel({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectOption[]>([])
@@ -57,6 +64,7 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
   const runs = state?.runs
   const gate = runGate({ task, projectKey, projects, runs, starting })
   const rows = runRows(runs)
+  const cards = new Map(approvalCards(runs).map((card) => [card.runId, card]))
 
   async function start(): Promise<void> {
     const result = await window.pixelOffice.startRun({ projectKey, task })
@@ -247,6 +255,7 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
                   {STUCK_HINT}
                 </p>
               )}
+              {cards.has(row.id) && <RunApproval card={cards.get(row.id)!} />}
               {row.summary && (
                 <p className="command-run-summary" data-testid="run-summary">
                   {row.summary}
@@ -258,4 +267,17 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
       )}
     </section>
   )
+}
+
+/** A run row's approval: the card itself, or a pointer to it when it is in the office. */
+function RunApproval({ card }: { card: ApprovalCardModel }): React.JSX.Element {
+  const anchored = useAnchored(card.sessionId)
+  if (anchored) {
+    return (
+      <p className="command-run-approval" data-testid="run-approval-note">
+        {APPROVAL_IN_OFFICE_TEXT}
+      </p>
+    )
+  }
+  return <ApprovalCard key={card.requestId} card={card} placement="panel" />
 }

@@ -12,7 +12,13 @@ import {
 import { appMenuTemplate, isAppMenuKey, MENU_IDS } from './appMenu'
 import { APP_INDEX_URL, APP_SCHEME, createAppProtocolHandler } from './appProtocol'
 import { alreadyRunningMessage, resolveLogsDir, resolvePort, resolveUserDataDir } from './config'
-import { instrumentArg, instrumentationFor, testClaudePathFor, testRunIdleMsFor } from './demo/gate'
+import {
+  instrumentArg,
+  instrumentationFor,
+  testApprovalTimeoutMsFor,
+  testClaudePathFor,
+  testRunIdleMsFor
+} from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
 import { EventBus } from './eventBus'
 import { resolveClaudeSettingsPath, SETTINGS_PATH_ENV } from './hooks/installer'
@@ -41,11 +47,19 @@ import {
   loadFailure,
   type ConsoleErrorForwarder
 } from './rendererHealth'
+import { createApprovals } from './runs/approvals'
+import { runWaitsOf, withRunApprovalWaits, type RunWaitMemory } from './runs/attention'
 import { createCliResolver } from './runs/cli'
 import { createRunManager } from './runs/manager'
+import { buildRunSettings } from './runs/settings'
 import { createTrustStore } from './runs/trust'
 import { isAllowedNavigation, loopbackDevServerUrl } from './security'
-import { combineStatus, createEventServer, type EventServer } from './server'
+import {
+  combineStatus,
+  createEventServer,
+  type EventServer,
+  type EventServerOptions
+} from './server'
 import { prepareSocketPath } from './socketPath'
 import { createStateStore, STATE_PUSH_INTERVAL_MS } from './state/store'
 import { createSessionCwdRegistry } from './tenx/registry'
@@ -266,7 +280,8 @@ async function startEventServer(
   bus: EventBus,
   counters: IngestCounters,
   onTokenRegenerated: (reason: TokenRegenReason) => void,
-  noteCwd: (event: IngestEvent, cwd: string) => void
+  noteCwd: (event: IngestEvent, cwd: string) => void,
+  runPermissions: EventServerOptions['runPermissions']
 ): Promise<{
   server?: EventServer
   status: ServerStatus
@@ -326,6 +341,7 @@ async function startEventServer(
     onCwd: noteCwd,
     onEvent: (event) => bus.emit('event', event),
     onResponse: counters.record,
+    runPermissions,
     logger: createLogger({ scope: 'server', file: logFile })
   })
   const status = await server.start()
@@ -619,6 +635,17 @@ async function main(): Promise<void> {
   // E2E only (same gate): a short idle limit so the `stuck` flag shows in seconds (US-004 AC3).
   const testIdleMs = testRunIdleMsFor(process.env, app.isPackaged, instrumentation)
   if (testIdleMs !== undefined) runsLogger.warn('run idle limit test override enabled')
+  // E2E only (same gate): a short approval timeout so the timeout denial shows in seconds.
+  const testApprovalMs = testApprovalTimeoutMsFor(process.env, app.isPackaged, instrumentation)
+  if (testApprovalMs !== undefined) runsLogger.warn('approval timeout test override enabled')
+  // US-003: pending permission requests of app-started runs, answered only from the renderer.
+  const approvals = createApprovals({
+    logger: runsLogger,
+    ...(testApprovalMs !== undefined && { timeoutMs: testApprovalMs })
+  })
+  // The per-run PermissionRequest hook needs the listening socket; until then (or if it failed)
+  // a run starts without it and every prompt is denied.
+  let runSettings: string | undefined
   const runs = createRunManager({
     cli: createCliResolver({
       shell: process.env['SHELL'],
@@ -627,11 +654,19 @@ async function main(): Promise<void> {
       ...(testClaude && { override: testClaude })
     }),
     logger: runsLogger,
-    ...(testIdleMs !== undefined && { idleLimitMs: testIdleMs })
+    ...(testIdleMs !== undefined && { idleLimitMs: testIdleMs }),
+    settings: () => runSettings,
+    // Stop / end: whatever the run still waits for is denied (AC3).
+    onStop: (runId) => approvals.denyRun(runId, 'stopped'),
+    onEnded: (runId) => approvals.denyRun(runId, 'ended')
   })
   // Idle watchdog (US-004 AC3): any hook event of a run's session counts as activity.
   bus.on('event', (event) => runs.noteSessionActivity(event.sessionId))
-  const quitTasks: Array<() => Promise<unknown>> = [() => runs.stopAll()]
+  // Quit: pending approvals are denied first (and later requests at once), then runs stop.
+  const quitTasks: Array<() => Promise<unknown>> = [
+    async () => approvals.closeAll(),
+    () => runs.stopAll()
+  ]
   stopOnQuit(quitTasks)
   // Last resort (forced exit, crash in a quit task): no run's process group outlives the app.
   process.on('exit', () => runs.killAllNow())
@@ -711,9 +746,20 @@ async function main(): Promise<void> {
     bus,
     counters,
     (reason) => hooks.noteTokenRegenerated(reason),
-    noteCwd
+    noteCwd,
+    {
+      authorize: (runId, secret) => runs.verifyRunSecret(runId, secret),
+      submit: (runId, payload, respond) => approvals.submit(runId, payload, respond)
+    }
   ).then(({ server, status: next }) => {
     if (server) quitTasks.push(() => server.stop())
+    if (next.socket?.state === 'listening') {
+      runSettings = buildRunSettings({
+        tokenPath: join(app.getPath('userData'), TOKEN_FILE_NAME),
+        socketPath: next.socket.path,
+        ...(testApprovalMs !== undefined && { approvalTimeoutMs: testApprovalMs })
+      })
+    }
     const merged = withRenderer(next)
     bus.emit('status', merged)
     return merged
@@ -731,7 +777,7 @@ async function main(): Promise<void> {
     prefs,
     mutes,
     tenx,
-    runs: { manager: runs, projects }
+    runs: { manager: runs, projects, approvals }
   })
 
   openWindow()
@@ -750,8 +796,24 @@ async function main(): Promise<void> {
     }
   }
 
+  // US-003 (QA F2): a pending approval of an app-started run counts in the tray and notifies
+  // like any approval wait (prefs, mutes, focus, cooldown); tool + project name only. The
+  // renderer's snapshot is unchanged (it derives its own cue).
+  const runWaitSeen: RunWaitMemory = new Map()
+  const attentionState = (): OfficeState =>
+    withRunApprovalWaits(
+      stateStore.getState(),
+      approvals.pendingCount() > 0 ? runWaitsOf(runs.list(), approvals.pendingFor) : [],
+      runWaitSeen,
+      Date.now()
+    )
+  const subscribeAttention = (listener: (state: OfficeState) => void): void => {
+    stateStore.subscribe(() => listener(attentionState()))
+    approvals.onChange(() => listener(attentionState()))
+  }
+
   const notifications = startNotifications({
-    subscribeState: (listener) => stateStore.subscribe(listener),
+    subscribeState: subscribeAttention,
     prefs,
     mutes,
     onClick: showAndSelect
@@ -762,8 +824,8 @@ async function main(): Promise<void> {
   })
 
   const tray = startTray({
-    getState: () => stateStore.getState(),
-    subscribeState: (listener) => stateStore.subscribe(listener),
+    getState: attentionState,
+    subscribeState: subscribeAttention,
     prefs,
     mutes,
     notifications: notifications.health,

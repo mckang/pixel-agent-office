@@ -13,10 +13,15 @@
 // without stdout output or a hook event for its session (never kills it); it holds one timer only
 // while a live, not-stuck run exists. Right before `spawn` the folder is re-checked synchronously
 // (`verifyCwd`, security CC-US001-L3).
+// Approvals (US-003): each run gets a random secret (PIXEL_OFFICE_RUN_SECRET, never logged, never
+// in a view or argv) and, when the app's socket is up, a `--settings` JSON holding the per-run
+// PermissionRequest hook (runs/settings.ts). `verifyRunSecret` binds a `/runs/permission` request
+// to a live run (constant time). `onStop` / `onEnded` let the approvals deny what is pending.
+// Once `stopAll` ran (quit), no new run is spawned (QA US-004 m1).
 // Logs: run id, status, exit code and duration only — never the task, a path, stdout or stderr.
 // Electron-free; spawn, signals, clock and timers are injectable.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { basename } from 'node:path'
 import {
   MAX_CONCURRENT_RUNS,
@@ -34,6 +39,7 @@ import {
 import { LIMITS, sanitizeDisplay } from '../ingest/schema'
 import { silentLogger, type Logger } from '../logger'
 import { CLI_MESSAGES, type CliResolver } from './cli'
+import { RUN_SECRET_ENV } from './settings'
 
 /** Env var naming the run in its process (and, through it, in its hooks). */
 export const RUN_ID_ENV = 'PIXEL_OFFICE_RUN_ID'
@@ -70,7 +76,8 @@ export const RUN_MESSAGES = {
   'cli-not-found': CLI_MESSAGES['not-found'],
   'cli-unsupported': CLI_MESSAGES.unsupported,
   'spawn-failed': 'Claude Code could not be started.',
-  'folder-changed': 'The folder changed after it was checked. Pick it again and retry.'
+  'folder-changed': 'The folder changed after it was checked. Pick it again and retry.',
+  closing: 'Pixel Office is quitting; no new run was started.'
 } as const satisfies Record<RunStartError, string>
 
 const SUMMARY_NO_RESULT = 'Finished. No result summary was available.'
@@ -80,24 +87,52 @@ const failedSummary = (code: number | undefined): string =>
 
 /**
  * The CLI argv for a run (ADR-010 decision 1). `--` ends option parsing, so a task that starts
- * with `-` is still the prompt and can never become a flag. US-003 adds `--settings <json>`
- * before the `--`.
+ * with `-` is still the prompt and can never become a flag. `settings` (US-003: the per-run
+ * PermissionRequest hook JSON) is one argv element, placed before the `--`.
  */
-export function buildRunArgs(task: string): string[] {
-  return ['-p', '--output-format', 'stream-json', '--verbose', '--', task]
+export function buildRunArgs(task: string, settings?: string): string[] {
+  return [
+    '-p',
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    ...(settings !== undefined ? ['--settings', settings] : []),
+    '--',
+    task
+  ]
+}
+
+/** A run's secret: 32 random bytes, hex (ADR-010 decision 1). */
+export function newRunSecret(): string {
+  return randomBytes(32).toString('hex')
+}
+
+const RUN_SECRET_PATTERN = /^[0-9a-f]{64}$/
+
+/** Constant-time compare of two run secrets (hashed first, so lengths never leak). */
+export function sameRunSecret(expected: string, given: string): boolean {
+  const digest = (value: string): Buffer => createHash('sha256').update(value, 'utf8').digest()
+  return timingSafeEqual(digest(expected), digest(given)) && RUN_SECRET_PATTERN.test(given)
 }
 
 /**
- * The run's environment: the app's own plus PIXEL_OFFICE_RUN_ID, and PATH replaced by the login
- * shell's (`path`, already sanitised by discovery) when there is one, so an npm-installed
- * `claude` (`#!/usr/bin/env node`) finds node in a Finder-launched app. Nothing else.
+ * The run's environment: the app's own plus PIXEL_OFFICE_RUN_ID and (US-003)
+ * PIXEL_OFFICE_RUN_SECRET, and PATH replaced by the login shell's (`path`, already sanitised by
+ * discovery) when there is one, so an npm-installed `claude` (`#!/usr/bin/env node`) finds node
+ * in a Finder-launched app. Nothing else.
  */
 export function buildRunEnv(
   base: NodeJS.ProcessEnv,
   runId: string,
-  path?: string
+  path?: string,
+  secret?: string
 ): NodeJS.ProcessEnv {
-  return { ...base, ...(path !== undefined && { PATH: path }), [RUN_ID_ENV]: runId }
+  return {
+    ...base,
+    ...(path !== undefined && { PATH: path }),
+    [RUN_ID_ENV]: runId,
+    ...(secret !== undefined && { [RUN_SECRET_ENV]: secret })
+  }
 }
 
 export type TaskCheck =
@@ -278,6 +313,15 @@ export interface RunManagerOptions {
    * is signalled. Hook point for US-003: deny the run's pending approvals.
    */
   onStop?: (runId: string) => void
+  /** Called once when a run has ended (any status), after its view is final (US-003). */
+  onEnded?: (runId: string) => void
+  /**
+   * The per-run `--settings` JSON (US-003), read at each spawn; undefined (the app's socket is
+   * not listening) starts the run without the approval hook, so every prompt is denied.
+   */
+  settings?: () => string | undefined
+  /** A run's secret (default `newRunSecret`). */
+  newSecret?: () => string
 }
 
 export interface RunStartInput {
@@ -316,6 +360,11 @@ export interface RunManager {
   killAllNow: () => void
   /** Live and recently ended runs, oldest first (plain copies). */
   list: () => RunView[]
+  /**
+   * True when `runId` is a live run of this manager and `secret` is its secret (constant time).
+   * Never logs either value.
+   */
+  verifyRunSecret: (runId: string, secret: string) => boolean
   /** True when `sessionId` is the session of a listed run (ADR-010 decision 5). */
   isAppRun: (sessionId: string) => boolean
   liveCount: () => number
@@ -325,6 +374,8 @@ export interface RunManager {
 
 interface RunRecord {
   view: RunView
+  /** PIXEL_OFFICE_RUN_SECRET of this run; main-only. */
+  secret: string
   child?: ChildProcess
   sessionId?: string
   summaryText?: string
@@ -379,6 +430,9 @@ export function createRunManager(options: RunManagerOptions): RunManager {
   /** The idle watchdog's single timer and its due time; armed only while it can fire. */
   let idleTimer: unknown
   let idleDue = Number.POSITIVE_INFINITY
+  /** Set by `stopAll` (quit): no new run is spawned afterwards (QA US-004 m1). */
+  let closing = false
+  const newSecret = options.newSecret ?? newRunSecret
 
   const emit = (): void => {
     for (const listener of [...listeners]) {
@@ -519,6 +573,12 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       logger.info('run stream lines skipped', { runId: view.id, skipped: record.skipped })
     }
     if (!spawnFailed && record.child) trackLingering(view.id, record.child)
+    try {
+      options.onEnded?.(view.id)
+    } catch {
+      // Fixed text: the hook's error may name a path or tool input (security CC-US004-I2).
+      logger.error('run end hook failed', { runId: view.id })
+    }
     record.resolveEnded()
     prune()
     armIdle()
@@ -550,10 +610,9 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     record.stopRequested = true
     try {
       options.onStop?.(runId)
-    } catch (error) {
-      logger.error('run stop hook failed', {
-        message: error instanceof Error ? error.message : String(error)
-      })
+    } catch {
+      // Fixed text: the hook's error may name a path or tool input (security CC-US004-I2).
+      logger.error('run stop hook failed', { runId })
     }
     kill(record.child, 'SIGTERM')
     record.killTimer = timers.setTimeout(() => {
@@ -574,6 +633,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     async start(input) {
       const task = validateTask(input.task)
       if (!task.ok) return refuse(task.error)
+      if (closing) return refuse('closing')
       if (liveCount() + reserved >= maxConcurrent) return refuse('busy')
       reserved++
       let cli
@@ -582,6 +642,9 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       } finally {
         reserved--
       }
+      // Quit started during the CLI check (QA US-004 m1): stopAll already ran, so a run spawned
+      // now would skip the graceful stop and the approvals' denial.
+      if (closing) return refuse('closing')
       if (!cli.ok) return refuse(cli.reason === 'not-found' ? 'cli-not-found' : 'cli-unsupported')
       // The CLI check is async: another start may have taken the slot meanwhile.
       if (liveCount() >= maxConcurrent) return refuse('busy')
@@ -596,11 +659,21 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       if (!folderOk) return refuse('folder-changed')
 
       const id = newRunId()
+      const secret = newSecret()
+      let settings: string | undefined
+      try {
+        settings = options.settings?.()
+      } catch {
+        settings = undefined
+      }
+      if (options.settings && settings === undefined) {
+        logger.warn('run started without the approval hook', { runId: id })
+      }
       let child: ChildProcess
       try {
-        child = spawn(cli.path, buildRunArgs(task.task), {
+        child = spawn(cli.path, buildRunArgs(task.task, settings), {
           cwd: input.cwd,
-          env: buildRunEnv(options.env ?? process.env, id, cli.envPath),
+          env: buildRunEnv(options.env ?? process.env, id, cli.envPath, secret),
           // Own process group, so stop reaches every descendant; never unref'd.
           detached: true,
           shell: false,
@@ -626,6 +699,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
           status: 'starting',
           startedAt: now()
         },
+        secret,
         child,
         stopRequested: false,
         exitCode: null,
@@ -698,6 +772,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       }
     },
     async stopAll() {
+      closing = true
       // Background jobs of ended runs: TERM now; killAllNow (process exit) sends the KILL.
       for (const entry of lingering.values()) kill(entry.child, 'SIGTERM')
       const live = [...runs.values()].filter((record) => isLive(record.view.status))
@@ -725,7 +800,20 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       }
       for (const entry of lingering.values()) killNow(entry.child)
     },
-    list: () => [...runs.values()].map((record) => ({ ...record.view })),
+    list: () =>
+      [...runs.values()].map((record) =>
+        record.sessionId !== undefined
+          ? { ...record.view, sessionId: record.sessionId }
+          : { ...record.view }
+      ),
+    verifyRunSecret(runId, secret) {
+      if (typeof runId !== 'string' || typeof secret !== 'string') return false
+      const record = runs.get(runId)
+      if (!record || !isLive(record.view.status) || !record.child || record.stopRequested) {
+        return false
+      }
+      return sameRunSecret(record.secret, secret)
+    },
     isAppRun(sessionId) {
       for (const record of runs.values()) if (record.sessionId === sessionId) return true
       return false

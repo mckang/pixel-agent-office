@@ -177,15 +177,14 @@ test('AC1–AC3, AC6: run → running with the app cue → done with a summary; 
     prompt: string
     runId: string
   }
-  expect(record.argv.slice(0, 5)).toEqual([
-    '-p',
-    '--output-format',
-    'stream-json',
-    '--verbose',
-    '--'
-  ])
+  expect(record.argv.slice(0, 4)).toEqual(['-p', '--output-format', 'stream-json', '--verbose'])
+  // US-003: the per-run settings (one PermissionRequest hook) are one argv element before `--`.
+  expect(record.argv[4]).toBe('--settings')
+  const settings = JSON.parse(record.argv[5]) as { hooks: Record<string, unknown[]> }
+  expect(Object.keys(settings.hooks)).toEqual(['PermissionRequest'])
+  expect(record.argv[6]).toBe('--')
   expect(record.argv.at(-1)).toBe(TASK)
-  expect(record.argv).toHaveLength(6)
+  expect(record.argv).toHaveLength(8)
   expect(record.prompt).toBe(TASK)
   expect(realpathSync(record.cwd)).toBe(realpathSync(projectDir()))
   const runId = record.runId

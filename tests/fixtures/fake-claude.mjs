@@ -19,7 +19,16 @@
 //   child-holds-pipes  like child-ignore-term, but the TERM-proof child inherits stdout/stderr
 //                      (QA US-004: the leader exits, a descendant keeps the pipes open)
 //                      These children exit by themselves after 60 s as a safety net.
-// FAKE_CLAUDE_SESSION_ID sets the session id; FAKE_CLAUDE_DELAY_MS spaces the messages.
+//   permission         init, then runs the PermissionRequest command hook from the `--settings`
+//                      JSON (US-003) with `/bin/sh -c`, a fixture payload on stdin, the run's env;
+//                      FAKE_CLAUDE_PERMISSION_COUNT (default 1) hooks at once; records each
+//                      hook's stdout decision ({behavior, message?} or null for no output) as
+//                      `decisions`, then a result "allowed" / "denied: <message>" per request
+//                      (joined by "; "), exit 0. FAKE_CLAUDE_PERMISSION_TOOL (default Bash) and
+//                      FAKE_CLAUDE_PERMISSION_INPUT (JSON, default {"command":"ls -la"}) shape the
+//                      payload; FAKE_CLAUDE_PERMISSION_PAYLOAD (JSON) replaces it entirely.
+// FAKE_CLAUDE_SESSION_ID sets the session id (`per-run`: derived from the pid);
+// FAKE_CLAUDE_DELAY_MS spaces the messages.
 // FAKE_CLAUDE_RECORD=<file> writes {argv, cwd, runId, prompt, pid, childPid?} there as JSON;
 // FAKE_CLAUDE_RECORD_DIR=<dir> writes the same to <dir>/<pid>.json (one file per run).
 // FAKE_CLAUDE_HOLD_FILE=<file>: success / fail wait after init until that file exists (E2E posts
@@ -41,7 +50,12 @@ if (args.includes('--version') || args.includes('-v')) {
 const dashDash = args.indexOf('--')
 const prompt = dashDash >= 0 ? args[dashDash + 1] : args.at(-1)
 const scenario = env.FAKE_CLAUDE_SCENARIO ?? 'success'
-const sessionId = env.FAKE_CLAUDE_SESSION_ID ?? '11111111-2222-4333-8444-555555555555'
+// QA US-003: FAKE_CLAUDE_SESSION_ID=per-run gives each run its own session id (from its pid), so
+// two runs started from one app get two characters.
+const sessionId =
+  env.FAKE_CLAUDE_SESSION_ID === 'per-run'
+    ? `cccccccc-2222-4333-8444-${String(process.pid).padStart(12, '0')}`
+    : (env.FAKE_CLAUDE_SESSION_ID ?? '11111111-2222-4333-8444-555555555555')
 const delay = Number(env.FAKE_CLAUDE_DELAY_MS ?? 0) || 0
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -54,6 +68,7 @@ const record = (extra = {}) => {
     argv: args,
     cwd: process.cwd(),
     runId: env.PIXEL_OFFICE_RUN_ID ?? null,
+    runSecretLength: env.PIXEL_OFFICE_RUN_SECRET?.length ?? 0,
     prompt,
     pid: process.pid,
     ...extra
@@ -102,8 +117,70 @@ const holdUntilReleased = async () => {
 // Exit codes are set, not forced: stdout to a pipe is async on macOS and must drain first.
 const waitForever = () => setInterval(() => {}, 60_000)
 
+const settingsHook = () => {
+  const at = args.indexOf('--settings')
+  if (at < 0) return undefined
+  try {
+    return JSON.parse(args[at + 1]).hooks.PermissionRequest[0].hooks[0]
+  } catch {
+    return undefined
+  }
+}
+
+const permissionPayload = (index) => {
+  if (env.FAKE_CLAUDE_PERMISSION_PAYLOAD) return env.FAKE_CLAUDE_PERMISSION_PAYLOAD
+  return JSON.stringify({
+    session_id: sessionId,
+    transcript_path: '/tmp/fake-transcript.jsonl',
+    cwd: process.cwd(),
+    permission_mode: 'default',
+    hook_event_name: 'PermissionRequest',
+    tool_name: env.FAKE_CLAUDE_PERMISSION_TOOL ?? 'Bash',
+    tool_input: JSON.parse(env.FAKE_CLAUDE_PERMISSION_INPUT ?? '{"command":"ls -la"}'),
+    tool_use_id: `toolu_fake_${index}`,
+    permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session' }]
+  })
+}
+
+/** Runs the hook like Claude Code: `sh -c`, payload on stdin, its stdout parsed as a decision. */
+const runPermissionHook = (hook, index) =>
+  new Promise((resolve) => {
+    if (!hook || typeof hook.command !== 'string') return resolve(null)
+    const child = spawn('/bin/sh', ['-c', hook.command], { stdio: ['pipe', 'pipe', 'ignore'] })
+    let out = ''
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', (chunk) => (out += chunk))
+    child.stdin.on('error', () => undefined)
+    child.on('error', () => resolve(null))
+    child.on('close', () => {
+      try {
+        const decision = JSON.parse(out).hookSpecificOutput.decision
+        resolve(decision ?? null)
+      } catch {
+        resolve(null)
+      }
+    })
+    child.stdin.end(permissionPayload(index))
+  })
+
 async function main() {
   switch (scenario) {
+    case 'permission': {
+      record()
+      await init()
+      const hook = settingsHook()
+      const count = Math.max(1, Number(env.FAKE_CLAUDE_PERMISSION_COUNT ?? 1) || 1)
+      const decisions = await Promise.all(
+        Array.from({ length: count }, (_, i) => runPermissionHook(hook, i))
+      )
+      record({ decisions, hookTimeout: hook?.timeout ?? null })
+      const text = decisions
+        .map((d) => (d?.behavior === 'allow' ? 'allowed' : `denied: ${d?.message ?? 'no answer'}`))
+        .join('; ')
+      await result({ subtype: 'success', is_error: false, result: text })
+      process.exitCode = 0
+      break
+    }
     case 'crash':
       record()
       process.exit(Number(env.FAKE_CLAUDE_EXIT_CODE ?? 2))

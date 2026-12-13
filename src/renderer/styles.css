@@ -70,6 +70,22 @@ body,
   background: #3a3a54;
 }
 
+/* command-center US-003 (QA F4): an approval card waits in the closed drawer. */
+.drawer-toggle-attention {
+  border-color: #ff9f1c;
+  color: #ff9f1c;
+}
+
+.drawer-toggle-badge {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #ff9f1c;
+}
+
 .drawer {
   position: absolute;
   top: 0;
@@ -1031,4 +1047,118 @@ body,
 
 .detail-panel-compact .detail-fields dd {
   min-width: 0;
+}
+
+/* command-center US-003: approval cards (on the run's character, or under its run row). */
+.approval-card {
+  box-sizing: border-box;
+  font-size: 0.8rem;
+  background: rgba(43, 39, 24, 0.97);
+  border: 1px solid #b89a4a;
+  padding: 0.4rem 0.6rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.approval-card-office {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  width: min(18rem, calc(100% - 1rem));
+  box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.5);
+}
+
+.approval-card-panel {
+  margin-top: 0.35rem;
+}
+
+.approval-card p {
+  margin: 0 0 0.3rem;
+}
+
+.approval-title {
+  font-weight: 600;
+}
+
+.approval-project {
+  font-weight: 400;
+  color: #c8c8d8;
+}
+
+.approval-preview {
+  font-family: ui-monospace, Menlo, monospace;
+  background: rgba(0, 0, 0, 0.35);
+  padding: 0.2rem 0.35rem;
+  /* No scroll box: the whole (≤ 300 char) preview, its tail included, is always in view (sec L1). */
+  white-space: pre-wrap;
+}
+
+.approval-meta {
+  display: flex;
+  gap: 0.75rem;
+  color: #e6c86e;
+}
+
+.approval-actions {
+  position: relative;
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* Arm delay (sec CC-US003-M1): the buttons stay disabled while this bar fills. */
+.approval-arm {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.25rem;
+  height: 2px;
+  background: #e6c86e;
+  transform-origin: left center;
+  animation: approval-arm 500ms linear forwards;
+}
+
+@keyframes approval-arm {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .approval-arm {
+    animation: none;
+    transform: scaleX(1);
+    opacity: 0.6;
+  }
+}
+
+.approval-actions button {
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.25rem 0.9rem;
+  cursor: pointer;
+}
+
+.approval-actions button:focus-visible {
+  outline: 2px solid #e6c86e;
+  outline-offset: 1px;
+}
+
+.approval-actions .approval-allow {
+  background: #2d3d24;
+  border-color: #6f9a4a;
+}
+
+.approval-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-run-approval {
+  margin: 0.3rem 0 0;
+  color: #e6c86e;
 }

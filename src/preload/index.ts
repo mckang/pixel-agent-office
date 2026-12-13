@@ -14,6 +14,7 @@ import {
   type PixelOfficeApi,
   type ProjectOption,
   type ProjectTrustResult,
+  type RunDecideResult,
   type RunStopResult,
   type RunStartResult,
   type SelectSessionRequest,
@@ -165,6 +166,12 @@ const api: PixelOfficeApi = {
     ipcRenderer.invoke(IPC_CHANNELS.runsStop, {
       runId: request?.runId
     }) as Promise<RunStopResult>,
+  decideRun: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runsDecide, {
+      runId: request?.runId,
+      requestId: request?.requestId,
+      decision: request?.decision
+    }) as Promise<RunDecideResult>,
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

@@ -68,6 +68,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
     electron: 'undefined',
     apiKeys: [
       'applyHooks',
+      // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
+      'decideRun',
       'dismissTokenNotice',
       'getHooksStatus',
       'getIngestStats',

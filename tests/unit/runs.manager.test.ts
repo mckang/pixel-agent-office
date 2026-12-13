@@ -11,6 +11,7 @@ import { PassThrough } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CliCheck } from '../../src/main/runs/cli'
 import { createLogger, type LogSink } from '../../src/main/logger'
+import { RUN_SECRET_ENV } from '../../src/main/runs/settings'
 import {
   buildRunArgs,
   buildRunEnv,
@@ -312,6 +313,8 @@ describe('run manager with the fake CLI (real processes)', () => {
     expect(statuses).toContain('running')
     expect(manager.isAppRun(SESSION)).toBe(true)
     expect(manager.isAppRun('other')).toBe(false)
+    // US-003 T2: the run's session id rides in its view (the approval card's character).
+    expect(run.sessionId).toBe(SESSION)
 
     // What the process actually got: argv, folder, run id, the prompt intact after `--`.
     const seen = JSON.parse(readFileSync(record, 'utf8'))
@@ -329,9 +332,11 @@ describe('run manager with the fake CLI (real processes)', () => {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
     })
-    // The base env (the app's own) plus the run id: nothing else is added or changed.
-    const { [RUN_ID_ENV]: addedId, ...rest } = options.env!
+    // The base env (the app's own) plus the run id and (US-003) the run secret: nothing else is
+    // added or changed.
+    const { [RUN_ID_ENV]: addedId, [RUN_SECRET_ENV]: addedSecret, ...rest } = options.env!
     expect(addedId).toBe(runId)
+    expect(addedSecret).toMatch(/^[0-9a-f]{64}$/)
     expect(rest).toEqual({
       ...process.env,
       FAKE_CLAUDE_SCENARIO: 'success',
@@ -428,9 +433,14 @@ describe('run manager with the fake CLI (real processes)', () => {
     expect(alive(firstSeen.childPid)).toBe(true)
 
     const started = Date.now()
-    await manager.stopAll()
+    // Stop each (stopAll is quit-only since US-003: afterwards no run starts).
+    if (first.ok) manager.stop(first.runId)
+    if (second.ok) manager.stop(second.runId)
+    await vi.waitFor(
+      () => expect(manager.list().map((run) => run.status)).toEqual(['stopped', 'stopped']),
+      { timeout: 2_000 }
+    )
     expect(Date.now() - started).toBeLessThan(2_000)
-    expect(manager.list().map((run) => run.status)).toEqual(['stopped', 'stopped'])
     // The grandchild (`sleep`, same process group) is gone too.
     await vi.waitFor(() => expect(alive(firstSeen.childPid)).toBe(false), { timeout: 2_000 })
     expect(alive(firstSeen.pid)).toBe(false)
@@ -794,7 +804,9 @@ describe('process groups outliving the leader (security CC-US001-L1 / QA F1)', (
       groupAlive: () => false
     })
     await manager.start({ cwd: '/p', task: 'a' })
-    expect(seen[0].env).toEqual({
+    const { [RUN_SECRET_ENV]: secret, ...env } = seen[0].env!
+    expect(secret).toMatch(/^[0-9a-f]{64}$/)
+    expect(env).toEqual({
       PATH: '/opt/node/bin:/usr/bin',
       HOME: '/h',
       OTHER: 'x',
@@ -981,6 +993,23 @@ describe('snapshot: runs and appRun (AC2 main part)', () => {
     ])
     expect(snapshot.sessions[SESSION].appRun).toBe(true)
     expect(snapshot.sessions.terminal).not.toHaveProperty('appRun')
+  })
+
+  it('US-003 T2: copies the run session id (string only, non-empty)', () => {
+    const base = { id: 'r1', projectName: 'p', status: 'running', startedAt: 1 } as RunView
+    const source = (runs: RunView[]): { list: () => RunView[]; isAppRun: () => boolean } => ({
+      list: () => runs,
+      isAppRun: () => false
+    })
+    expect(
+      toSnapshot(state, () => false, undefined, source([{ ...base, sessionId: SESSION }])).runs
+    ).toEqual([{ ...base, sessionId: SESSION }])
+    for (const bad of ['', 7, null]) {
+      const run = { ...base, sessionId: bad } as unknown as RunView
+      expect(toSnapshot(state, () => false, undefined, source([run])).runs![0]).not.toHaveProperty(
+        'sessionId'
+      )
+    }
   })
 
   it('omits runs when there are none (and without a source)', () => {

@@ -116,7 +116,7 @@ describe('QA: stop / quit while a start is still resolving the CLI', () => {
     manager.killAllNow()
   })
 
-  it('quit (stopAll) during the CLI check: a run spawned afterwards is still SIGKILLed by killAllNow (process exit)', async () => {
+  it('quit (stopAll) during the CLI check: the start is refused (closing), nothing spawned (m1 fixed in US-003)', async () => {
     const children: FakeChild[] = []
     const signals: string[] = []
     const { cli, release } = deferredCli()
@@ -130,12 +130,12 @@ describe('QA: stop / quit while a start is still resolving the CLI', () => {
     await manager.stopAll() // nothing live yet → resolves at once
     release()
     const result = await pending
-    // Documented behaviour (QA finding): the start is not refused once quitting began, so the
-    // graceful TERM / approvals-deny path is skipped; the last-resort KILL still covers it.
-    expect(result.ok).toBe(true)
-    expect(signals).toEqual([])
+    // QA m1, fixed in US-003 T1: `stopAll` sets a closing flag that the start re-checks after the
+    // CLI await, so no run is spawned once quitting began.
+    expect(result).toMatchObject({ ok: false, error: 'closing' })
+    expect(children).toHaveLength(0)
     manager.killAllNow()
-    expect(signals).toEqual(['SIGKILL'])
+    expect(signals).toEqual([])
   })
 })
 

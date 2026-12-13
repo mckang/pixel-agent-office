@@ -16,12 +16,18 @@ import { parseEventBody } from './ingest/parse'
 import { toIngestEvent } from './ingest/schema'
 import { extractCwd } from './tenx/cwd'
 import { silentLogger, type Logger } from './logger'
+import type { PendingHandle, PermissionDecision } from './runs/approvals'
+import { PERMISSION_PATH, RUN_HEADER, RUN_SECRET_HEADER } from './runs/settings'
 
 export const MAX_BODY_BYTES = 256 * 1024
 /** Budget for discarding the rest of an oversized body before answering 413 (see rejectTooLarge). */
 const LINGER_MS = 1_000
 const LINGER_MAX_BYTES = 8 * 1024 * 1024
 export const TOKEN_HEADER = 'x-pixel-office-token'
+/** Body cap of `/runs/permission` (command-center US-003). */
+export const MAX_PERMISSION_BODY_BYTES = 64 * 1024
+const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/
+const RUN_SECRET_PATTERN = /^[0-9a-f]{64}$/
 const APP_NAME = 'pixel-office'
 const SOCKET_MODE = 0o600
 /** How long to wait for an existing socket to accept a connection before calling it live. */
@@ -55,6 +61,20 @@ export interface EventServerOptions {
   onCwd?: (event: IngestEvent, cwd: string) => void
   /** Called once per finished response (ingest counters, US-007 AC2). */
   onResponse?: (info: ResponseInfo) => void
+  /**
+   * App-started runs' approvals (command-center US-003, ADR-010 decision 4). When set, the socket
+   * listener serves `POST /runs/permission`: token, then a live run id, then that run's secret
+   * (all 403 when wrong), a body of at most MAX_PERMISSION_BODY_BYTES (413), and the response is
+   * held until `submit`'s `respond` is called. A client that goes away first is `cancel`led.
+   */
+  runPermissions?: {
+    authorize: (runId: string, secret: string) => boolean
+    submit: (
+      runId: string,
+      payload: Record<string, unknown>,
+      respond: (decision: PermissionDecision) => void
+    ) => PendingHandle
+  }
   /** Clock for `IngestEvent.receivedAt`; defaults to Date.now. */
   now?: () => number
   logger?: Logger
@@ -67,7 +87,12 @@ export interface EventServer {
   stop(): Promise<void>
 }
 
-type Route = { method: 'GET' | 'POST'; handle: (req: IncomingMessage, res: ServerResponse) => void }
+type Route = {
+  method: 'GET' | 'POST'
+  handle: (req: IncomingMessage, res: ServerResponse) => void
+  /** Served on the Unix socket only (404 on TCP). */
+  socketOnly?: boolean
+}
 
 export function createEventServer(options: EventServerOptions): EventServer {
   const host = options.host ?? '127.0.0.1'
@@ -81,7 +106,10 @@ export function createEventServer(options: EventServerOptions): EventServer {
       handle: (_req, res) =>
         sendJson(res, 200, { ok: true, app: APP_NAME, version: options.version })
     },
-    '/events': { method: 'POST', handle: handleEvents }
+    '/events': { method: 'POST', handle: handleEvents },
+    ...(options.runPermissions && {
+      [PERMISSION_PATH]: { method: 'POST', handle: handlePermission, socketOnly: true } as Route
+    })
   }
 
   const now = options.now ?? Date.now
@@ -133,8 +161,11 @@ export function createEventServer(options: EventServerOptions): EventServer {
       // opaque "null" of sandboxed frames / file pages) means a browser page is calling; refuse
       // it on every route so a website can't even probe /health to see if the app runs.
       if (req.headers.origin !== undefined) return sendError(res, 403, 'forbidden origin')
-      const route = routes[pathOf(req)]
-      if (!route) return sendError(res, 404, 'not found')
+      const path = pathOf(req)
+      const route = Object.hasOwn(routes, path) ? routes[path] : undefined
+      if (!route || (route.socketOnly && transport !== 'socket')) {
+        return sendError(res, 404, 'not found')
+      }
       if (req.method !== route.method) {
         res.setHeader('Allow', route.method)
         return sendError(res, 405, 'method not allowed')
@@ -196,6 +227,79 @@ export function createEventServer(options: EventServerOptions): EventServer {
         } catch (error) {
           logger.error('event handler failed', { message: errorMessage(error) })
         }
+      } catch (error) {
+        failSafely(res, error)
+      }
+    })
+  }
+
+  /**
+   * `POST /runs/permission` (command-center US-003): a PermissionRequest hook of an app-started
+   * run. Every refusal is a plain status the hook command turns into "no output" (the CLI denies);
+   * the request is never shown unless all three checks pass. The body is never logged.
+   */
+  function handlePermission(req: IncomingMessage, res: ServerResponse): void {
+    const permissions = options.runPermissions!
+    const runId = req.headers[RUN_HEADER]
+    const secret = req.headers[RUN_SECRET_HEADER]
+    const authorized = (): boolean =>
+      typeof runId === 'string' &&
+      RUN_ID_PATTERN.test(runId) &&
+      typeof secret === 'string' &&
+      RUN_SECRET_PATTERN.test(secret) &&
+      permissions.authorize(runId, secret)
+    // Token first, then the run id and its secret (constant time in `authorize`).
+    if (!isValidToken(req.headers[TOKEN_HEADER]) || !authorized()) {
+      return sendError(res, 403, 'forbidden')
+    }
+    const declared = Number(req.headers['content-length'])
+    if (Number.isFinite(declared) && declared > MAX_PERMISSION_BODY_BYTES) {
+      return rejectTooLarge(req, res, declared)
+    }
+    const chunks: Buffer[] = []
+    let received = 0
+    let rejected = false
+    req.on('data', (chunk: Buffer) => {
+      if (rejected) return
+      received += chunk.length
+      if (received > MAX_PERMISSION_BODY_BYTES) {
+        rejected = true
+        chunks.length = 0
+        rejectTooLarge(req, res, 0)
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (rejected) return
+      try {
+        const parsed = parseEventBody(Buffer.concat(chunks).toString('utf8'))
+        chunks.length = 0
+        if (!parsed.ok) return sendError(res, 400, 'body must be a JSON object')
+        const payload = parsed.value
+        const event = Object.hasOwn(payload, 'hook_event_name')
+          ? payload.hook_event_name
+          : undefined
+        const tool = Object.hasOwn(payload, 'tool_name') ? payload.tool_name : undefined
+        if (event !== 'PermissionRequest' || typeof tool !== 'string' || tool === '') {
+          return sendError(res, 400, 'not a permission request')
+        }
+        // The run may have ended (or been stopped) while the body was arriving.
+        if (!authorized()) return sendError(res, 403, 'forbidden')
+        // Held until decided; no request timeout applies once the body has arrived.
+        let answered = false
+        const handle = permissions.submit(runId as string, payload, (decision) => {
+          if (answered) return
+          answered = true
+          if (res.writableEnded || res.destroyed) return
+          sendJson(res, 200, decision)
+        })
+        // Client gone before the answer (curl killed with its run, or gave up): clean up.
+        res.on('close', () => {
+          if (answered) return
+          answered = true
+          handle.cancel()
+        })
       } catch (error) {
         failSafely(res, error)
       }
