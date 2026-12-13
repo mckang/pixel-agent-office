@@ -105,6 +105,12 @@ export interface PixelOfficeApi {
    */
   readonly trustProject: (request: ProjectTrustRequest) => Promise<ProjectTrustResult>
   /**
+   * Opens the native folder dialog in main (command-center US-002). Takes no argument: main
+   * validates the chosen folder, remembers it and returns its key and display name (never a
+   * path), or a fixed refusal. Never throws for refusals.
+   */
+  readonly chooseProject: () => Promise<ProjectChooseResult>
+  /**
    * Stops a live run (command-center US-004): its process group gets SIGTERM, then SIGKILL after
    * 1.5 s. A no-op for an unknown or ended run; never throws for refusals.
    */
@@ -526,6 +532,22 @@ export interface ProjectTrustRequest {
 export type ProjectTrustResult =
   { ok: true } | { ok: false; error: 'invalid-project' | 'not-owned'; message: string }
 
+/** Why a chosen folder was not added (command-center US-002). */
+export type ProjectChooseRefusal =
+  | 'canceled'
+  | 'busy'
+  | 'unavailable'
+  | 'home'
+  | 'system'
+  | 'missing'
+  | 'not-directory'
+  | 'not-owned'
+
+/** `chooseProject` result: the chosen folder's key and display name, or a fixed refusal. */
+export type ProjectChooseResult =
+  | { ok: true; key: string; name: string }
+  | { ok: false; reason: ProjectChooseRefusal; message: string }
+
 /** The confirmation shown before the first run in a folder (ADR-011 decision 2, verbatim). */
 export const PROJECT_TRUST_WARNING =
   "Claude Code runs here without its usual trust prompt; this folder's Claude Code settings (allow rules, hooks, MCP servers) apply without asking. Trust this folder?"
@@ -618,6 +640,8 @@ export const IPC_CHANNELS = {
   runsStart: 'pixel:runs-start',
   /** renderer -> main (invoke, `ProjectTrustRequest`): returns `ProjectTrustResult` (ADR-011) */
   projectsTrust: 'pixel:projects-trust',
+  /** renderer -> main (invoke, no arguments): returns `ProjectChooseResult` (US-002) */
+  projectsChoose: 'pixel:projects-choose',
   /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
   runsStop: 'pixel:runs-stop',
   /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */

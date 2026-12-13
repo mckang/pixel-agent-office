@@ -141,6 +141,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     )
   ).toEqual([
     'applyHooks',
+    // command-center US-002: main's folder dialog; no argument, returns key + name only.
+    'chooseProject',
     // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
     'decideRun',
     'dismissTokenNotice',

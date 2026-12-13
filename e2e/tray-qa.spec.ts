@@ -229,7 +229,8 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
   writeFileSync(outside, JSON.stringify({ alwaysOnTop: true, notifications: false }))
   symlinkSync(outside, join(viaLink, 'preferences.json'))
   // 4. Oversized + unknown keys: one KiB over the current cap (PREFS_MAX_BYTES, raised to 96 KiB
-  // in command-center US-001 for the trusted-folder list; this case padded only 20 KB before).
+  // in command-center US-001 for the trusted-folder list and to 160 KiB in US-002 for the
+  // remembered folders; this case padded only 20 KB before).
   const big = makeUserDataDir()
   const bigBody = JSON.stringify({ alwaysOnTop: true, pad: 'x'.repeat(PREFS_MAX_BYTES + 1024) })
   expect(Buffer.byteLength(bigBody)).toBeGreaterThan(PREFS_MAX_BYTES)

@@ -13,6 +13,7 @@ import {
   type PerfSnapshot,
   type PixelOfficeApi,
   type ProjectOption,
+  type ProjectChooseResult,
   type ProjectTrustResult,
   type RunDecideResult,
   type RunStopResult,
@@ -162,6 +163,9 @@ const api: PixelOfficeApi = {
     ipcRenderer.invoke(IPC_CHANNELS.projectsTrust, {
       projectKey: request?.projectKey
     }) as Promise<ProjectTrustResult>,
+  // No argument: the folder is chosen in main's native dialog, never named by the renderer.
+  chooseProject: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.projectsChoose) as Promise<ProjectChooseResult>,
   stopRun: (request) =>
     ipcRenderer.invoke(IPC_CHANNELS.runsStop, {
       runId: request?.runId

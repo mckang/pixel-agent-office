@@ -1,4 +1,14 @@
-import { app, BrowserWindow, Menu, protocol, screen, session, systemPreferences } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  Menu,
+  protocol,
+  screen,
+  session,
+  systemPreferences,
+  type WebContents
+} from 'electron'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -17,6 +27,8 @@ import {
   instrumentationFor,
   testApprovalTimeoutMsFor,
   testClaudePathFor,
+  testFolderDialogFor,
+  testFolderPicker,
   testRunIdleMsFor
 } from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
@@ -627,8 +639,41 @@ async function main(): Promise<void> {
   const projects = createProjectList({
     home: homedir(),
     findRoot: (cwd) => findProjectRoot(cwd, { home: homedir() }),
-    trust
+    trust,
+    // US-002: folders chosen in the dialog, main-only prefs (real path + dev/ino, newest first).
+    remembered: {
+      load: () => prefs.get().commandProjects,
+      save: (entries) => {
+        try {
+          prefs.set('commandProjects', entries)
+        } catch (error) {
+          runsLogger.warn('cannot store remembered folders', {
+            message: error instanceof TypeError ? 'invalid list' : 'write failed'
+          })
+        }
+      }
+    },
+    logger: runsLogger
   })
+  // US-002: the native folder dialog, sheet on the requesting window. E2E only (unpackaged +
+  // scene probe): a stub file stands in for it; its path is not logged.
+  const testFolderDialog = testFolderDialogFor(process.env, app.isPackaged, instrumentation)
+  if (testFolderDialog) runsLogger.warn('folder dialog test override enabled')
+  const pickFolder = testFolderDialog
+    ? testFolderPicker(testFolderDialog)
+    : async (sender: WebContents): Promise<string | undefined> => {
+        // openDirectory only: no new folders, no files, no multiple selection.
+        const options: Electron.OpenDialogOptions = {
+          title: 'Choose a project folder',
+          buttonLabel: 'Choose',
+          properties: ['openDirectory']
+        }
+        const win = BrowserWindow.fromWebContents(sender)
+        const result = win
+          ? await dialog.showOpenDialog(win, options)
+          : await dialog.showOpenDialog(options)
+        return result.canceled ? undefined : result.filePaths[0]
+      }
   // E2E only (unpackaged + scene probe): a fake `claude` instead of discovery; path not logged.
   const testClaude = testClaudePathFor(process.env, app.isPackaged, instrumentation)
   if (testClaude) runsLogger.warn('claude CLI test override enabled')
@@ -777,7 +822,7 @@ async function main(): Promise<void> {
     prefs,
     mutes,
     tenx,
-    runs: { manager: runs, projects, approvals }
+    runs: { manager: runs, projects, approvals, pickFolder }
   })
 
   openWindow()

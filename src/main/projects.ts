@@ -8,13 +8,22 @@
 // reports whether the folder is trusted for app runs (ADR-011 decision 2); trusting is done here
 // too, by key. A resolved folder carries a synchronous re-check run right before spawn (same real
 // path, owner, dev/ino and trust; security CC-US001-L3). Paths never leave main and are never logged. Electron-free; fs is injectable.
+//
+// US-002: folders chosen in the native folder dialog (main shows it; the renderer passes no
+// path) are validated like listed folders, remembered main-only (prefs `commandProjects`: real
+// path + dev/ino, most recent first, cap 20) and listed before the session folders, de-duplicated
+// by real path. A remembered entry that went stale (missing, not a directory, now refused, owner
+// changed, moved or replaced) is dropped from the list and pruned from the prefs; only its reason
+// is logged. The first Run in a chosen folder still asks for trust (ADR-011 decision 4).
 import { realpathSync, statSync, type Stats } from 'node:fs'
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
 import { basename, dirname, sep } from 'node:path'
-import type { ProjectOption } from '../shared/types'
+import type { ProjectChooseRefusal, ProjectChooseResult, ProjectOption } from '../shared/types'
 import { sanitizeDisplay, LIMITS } from './ingest/schema'
+import { silentLogger, type Logger } from './logger'
+import { REMEMBERED_FOLDERS_MAX, type RememberedFolder } from './prefs'
 import type { ProjectResolution, ProjectResolver } from './runs/manager'
-import type { TrustStore } from './runs/trust'
+import type { FolderIdentity, TrustStore } from './runs/trust'
 
 /** Session folders remembered (most recent first). */
 export const RECENT_PROJECTS_MAX = 20
@@ -149,6 +158,33 @@ export interface ProjectsSyncFs {
 /** Fixed refusal for a folder owned by another user (ADR-011 decision 1). */
 export const NOT_OWNED_MESSAGE = 'Folder not owned by you'
 
+/** Fixed, path-free messages for a chosen folder that was not added (US-002 AC3). */
+export const CHOOSE_MESSAGES: Readonly<Record<ProjectChooseRefusal, string>> = Object.freeze({
+  canceled: 'No folder chosen.',
+  busy: 'The folder dialog is already open.',
+  unavailable: 'Could not open the folder dialog.',
+  home: 'Your home folder can’t be used. Choose a project folder inside it.',
+  system: 'System folders can’t be used.',
+  missing: 'That folder doesn’t exist.',
+  'not-directory': 'That is not a folder.',
+  'not-owned': NOT_OWNED_MESSAGE
+})
+
+/** Why a folder may not host a run (the subset of refusals `usable` reports). */
+type Refusal = 'home' | 'system' | 'missing' | 'not-directory'
+
+/** Why a remembered folder was dropped: a refusal, another owner, or not the same folder. */
+export type StaleReason = Refusal | 'not-owned' | 'moved' | 'replaced'
+
+/** Main-only storage of remembered folders (prefs `commandProjects`), most recent first. */
+export interface RememberedStorage {
+  load: () => readonly RememberedFolder[] | undefined
+  save: (entries: RememberedFolder[]) => void
+}
+
+/** The folder picker: an absolute path, or undefined when the user cancelled. */
+export type FolderPicker = () => Promise<string | undefined>
+
 export interface ProjectListOptions {
   home: string
   /** The 10x project root of a cwd (ADR-009), undefined when there is none. */
@@ -161,6 +197,10 @@ export interface ProjectListOptions {
   uid?: number
   /** Folders trusted for app runs (ADR-011); without it no folder counts as trusted. */
   trust?: TrustStore
+  /** Remembered chosen folders (US-002; default: kept in memory for this run only). */
+  remembered?: RememberedStorage
+  /** Reasons only (never a path). */
+  logger?: Logger
 }
 
 export interface ProjectList extends ProjectResolver {
@@ -173,6 +213,12 @@ export interface ProjectList extends ProjectResolver {
    * ADR-011): re-validated now, remembered by real path + dev/ino.
    */
   trust: (key: string) => Promise<{ ok: true } | { ok: false; reason?: 'not-owned' }>
+  /**
+   * US-002: asks `pick` for a folder (the native dialog in main), validates it like a listed
+   * folder, remembers it (most recent first) and returns its key and display name. One dialog
+   * at a time; never throws.
+   */
+  choose: (pick: FolderPicker) => Promise<ProjectChooseResult>
 }
 
 const defaultFs: ProjectsFs = { realpath: fsRealpath, stat: fsStat }
@@ -185,7 +231,42 @@ const defaultSyncFs: ProjectsSyncFs = {
 type Usable =
   | { kind: 'ok'; path: string; dev: number; ino: number }
   | { kind: 'not-owned'; path: string }
-  | { kind: 'refused' }
+  | { kind: 'refused'; reason: Refusal }
+
+/** What a key stands for: the real path, plus the remembered identity for a chosen folder. */
+interface Listed {
+  path: string
+  remembered?: RememberedFolder
+}
+
+const sameEntry = (a: RememberedFolder, b: RememberedFolder): boolean =>
+  a.path === b.path && a.dev === b.dev && a.ino === b.ino
+
+/** Why the remembered `entry` no longer stands for the folder `now` found, else undefined. */
+function staleReasonOf(entry: RememberedFolder, now: Usable): StaleReason | undefined {
+  if (now.kind === 'refused') return now.reason
+  if (now.kind === 'not-owned') return 'not-owned'
+  if (fold(now.path) !== fold(entry.path)) return 'moved'
+  if (now.dev !== entry.dev || now.ino !== entry.ino) return 'replaced'
+  return undefined
+}
+
+const refused = (reason: ProjectChooseRefusal): ProjectChooseResult => ({
+  ok: false,
+  reason,
+  message: CHOOSE_MESSAGES[reason]
+})
+
+/** In-memory remembered folders (no prefs given). */
+function memoryStorage(): RememberedStorage {
+  let entries: RememberedFolder[] = []
+  return {
+    load: () => entries,
+    save: (next) => {
+      entries = next.map((entry) => ({ ...entry }))
+    }
+  }
+}
 
 export function createProjectList(options: ProjectListOptions): ProjectList {
   const fs = options.fs ?? defaultFs
@@ -193,11 +274,15 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
   const max = options.max ?? RECENT_PROJECTS_MAX
   const findRoot = options.findRoot ?? (async () => undefined)
   const uid = 'uid' in options ? options.uid : process.getuid?.()
+  const remembered = options.remembered ?? memoryStorage()
+  const logger = options.logger ?? silentLogger
+  /** True while the folder dialog is open (one at a time). */
+  let choosing = false
   /** Session cwds, most recent first. */
   let recent: string[] = []
   /** Real path → key of the last listing (keys stay stable while a folder stays listed). */
   let keyByPath = new Map<string, string>()
-  let pathByKey = new Map<string, string>()
+  let pathByKey = new Map<string, Listed>()
   let counter = 0
 
   /**
@@ -207,9 +292,10 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
   const usable = async (path: string): Promise<Usable> => {
     try {
       const real = await fs.realpath(path)
-      if (refusalOf(real, options.home)) return { kind: 'refused' }
+      const refusal = refusalOf(real, options.home)
+      if (refusal) return { kind: 'refused', reason: refusal === 'home folder' ? 'home' : 'system' }
       const stat = await fs.stat(real)
-      if (!stat.isDirectory()) return { kind: 'refused' }
+      if (!stat.isDirectory()) return { kind: 'refused', reason: 'not-directory' }
       if (uid !== undefined && stat.uid !== uid) {
         // Trust given while it was ours does not carry over to another owner (ADR-011).
         options.trust?.forget(real)
@@ -217,8 +303,34 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       }
       return { kind: 'ok', path: real, dev: stat.dev, ino: stat.ino }
     } catch {
-      return { kind: 'refused' }
+      // Missing, or unreadable on the way (a dangling link, no search permission).
+      return { kind: 'refused', reason: 'missing' }
     }
+  }
+
+  /**
+   * Drops `stale` remembered entries from storage. Filters what is stored now (not a list read
+   * earlier), so a folder chosen meanwhile is kept.
+   */
+  const prune = (stale: readonly { entry: RememberedFolder; reason: StaleReason }[]): void => {
+    if (stale.length === 0) return
+    for (const { reason } of stale) logger.warn('remembered folder dropped', { reason })
+    const now = [...(remembered.load() ?? [])]
+    const next = now.filter((entry) => !stale.some((gone) => sameEntry(gone.entry, entry)))
+    if (next.length !== now.length) remembered.save(next)
+  }
+
+  /** Remembers `folder` as the most recent pick (one entry per real path, capped). */
+  const remember = (folder: FolderIdentity): void => {
+    const others = (remembered.load() ?? []).filter(
+      (entry) => fold(entry.path) !== fold(folder.path)
+    )
+    remembered.save(
+      [{ path: folder.path, dev: folder.dev, ino: folder.ino }, ...others].slice(
+        0,
+        REMEMBERED_FOLDERS_MAX
+      )
+    )
   }
 
   /**
@@ -240,8 +352,62 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
   }
 
   const resolveKey = async (key: string): Promise<Usable> => {
-    const path = pathByKey.get(key)
-    return path === undefined ? { kind: 'refused' } : usable(path)
+    const listed = pathByKey.get(key)
+    if (listed === undefined) return { kind: 'refused', reason: 'missing' }
+    const folder = await usable(listed.path)
+    // A remembered folder that went stale since the listing is never offered for a run.
+    const reason = listed.remembered && staleReasonOf(listed.remembered, folder)
+    if (listed.remembered && reason) {
+      prune([{ entry: listed.remembered, reason }])
+      return folder.kind === 'not-owned' ? folder : { kind: 'refused', reason: 'missing' }
+    }
+    return folder
+  }
+
+  /** Lists remembered picks (most recent first), then session folders; keys stay stable. */
+  const listAll = async (): Promise<ProjectOption[]> => {
+    const seen = new Set<string>()
+    const found: Listed[] = []
+    const stale: { entry: RememberedFolder; reason: StaleReason }[] = []
+    for (const entry of [...(remembered.load() ?? [])]) {
+      const folder = await usable(entry.path)
+      const reason = staleReasonOf(entry, folder)
+      if (reason) {
+        stale.push({ entry, reason })
+        continue
+      }
+      if (folder.kind !== 'ok' || seen.has(fold(folder.path))) continue
+      seen.add(fold(folder.path))
+      found.push({ path: folder.path, remembered: entry })
+    }
+    prune(stale)
+    for (const cwd of [...recent]) {
+      let root: string | undefined
+      try {
+        root = await findRoot(cwd)
+      } catch {
+        root = undefined
+      }
+      const folder = await usable(root ?? cwd)
+      if (folder.kind !== 'ok' || seen.has(fold(folder.path))) continue
+      seen.add(fold(folder.path))
+      found.push({ path: folder.path })
+    }
+    const nextKeyByPath = new Map<string, string>()
+    const nextPathByKey = new Map<string, Listed>()
+    const names = displayNamesOf(
+      found.map((entry) => entry.path),
+      options.home
+    )
+    const listed: ProjectOption[] = found.map((entry, i) => {
+      const key = keyByPath.get(entry.path) ?? `f${++counter}`
+      nextKeyByPath.set(entry.path, key)
+      nextPathByKey.set(key, entry)
+      return { key, name: names[i]! }
+    })
+    keyByPath = nextKeyByPath
+    pathByKey = nextPathByKey
+    return listed
   }
 
   return {
@@ -249,34 +415,7 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       if (recent[0] === cwd) return
       recent = [cwd, ...recent.filter((entry) => entry !== cwd)].slice(0, max)
     },
-    async list() {
-      const seen = new Set<string>()
-      const reals: string[] = []
-      for (const cwd of [...recent]) {
-        let root: string | undefined
-        try {
-          root = await findRoot(cwd)
-        } catch {
-          root = undefined
-        }
-        const folder = await usable(root ?? cwd)
-        if (folder.kind !== 'ok' || seen.has(fold(folder.path))) continue
-        seen.add(fold(folder.path))
-        reals.push(folder.path)
-      }
-      const nextKeyByPath = new Map<string, string>()
-      const nextPathByKey = new Map<string, string>()
-      const names = displayNamesOf(reals, options.home)
-      const listed: ProjectOption[] = reals.map((real, i) => {
-        const key = keyByPath.get(real) ?? `f${++counter}`
-        nextKeyByPath.set(real, key)
-        nextPathByKey.set(key, real)
-        return { key, name: names[i]! }
-      })
-      keyByPath = nextKeyByPath
-      pathByKey = nextPathByKey
-      return listed
-    },
+    list: listAll,
     async resolve(key): Promise<ProjectResolution> {
       const folder = await resolveKey(key)
       if (folder.kind === 'not-owned') return { ok: false, reason: 'not-owned' }
@@ -294,6 +433,39 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       if (folder.kind !== 'ok' || !options.trust) return { ok: false }
       options.trust.trust({ path: folder.path, dev: folder.dev, ino: folder.ino })
       return { ok: true }
+    },
+    async choose(pick) {
+      if (choosing) return refused('busy')
+      choosing = true
+      try {
+        let picked: string | undefined
+        try {
+          picked = await pick()
+        } catch {
+          logger.warn('folder dialog failed')
+          return refused('unavailable')
+        }
+        if (picked === undefined) return refused('canceled')
+        const folder: Usable =
+          typeof picked === 'string' && picked.startsWith('/')
+            ? await usable(picked)
+            : { kind: 'refused', reason: 'missing' }
+        if (folder.kind !== 'ok') {
+          const reason = folder.kind === 'not-owned' ? 'not-owned' : folder.reason
+          logger.info('chosen folder refused', { reason })
+          return refused(reason)
+        }
+        remember(folder)
+        const listed = await listAll()
+        const key = keyByPath.get(folder.path)
+        const option = key === undefined ? undefined : listed.find((entry) => entry.key === key)
+        // Gone again between the check and the listing.
+        if (!option) return refused('missing')
+        logger.info('folder chosen')
+        return { ok: true, key: option.key, name: option.name }
+      } finally {
+        choosing = false
+      }
     }
   }
 }

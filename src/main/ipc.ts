@@ -56,11 +56,17 @@ export interface IpcOptions {
   tenx?: Pick<TenxBoardService, 'board' | 'onChange' | 'setVisible' | 'onPoll'>
   /**
    * App-started runs (command-center US-001): `pixel:runs-start` / `pixel:runs-stop` (US-004) /
-   * `pixel:projects-list` / `pixel:projects-trust` (ADR-011); the runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
+   * `pixel:projects-list` / `pixel:projects-trust` (ADR-011) / `pixel:projects-choose` (US-002);
+   * the runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
    */
   runs?: {
     manager: Pick<RunManager, 'start' | 'stop' | 'list' | 'isAppRun' | 'onChange'>
-    projects: Pick<ProjectList, 'list' | 'resolve' | 'trust'>
+    projects: Pick<ProjectList, 'list' | 'resolve' | 'trust' | 'choose'>
+    /**
+     * US-002: shows the native folder dialog for the requesting window; resolves to the chosen
+     * absolute path or undefined (cancelled). Without it `pixel:projects-choose` is not served.
+     */
+    pickFolder?: (sender: WebContents) => Promise<string | undefined>
     /**
      * US-003: pending approvals ride in each run's view (`pending`), a change is re-pushed, and
      * `pixel:runs-decide` answers one of them.
@@ -104,13 +110,29 @@ export function registerIpc({
     onTrusted?: (sender: WebContents) => void
   ): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      const url = event.senderFrame?.url
-      if (!url || !isAllowedNavigation(url, appUrl())) {
-        logger.warn('rejected IPC from untrusted sender', { channel })
-        throw new Error('forbidden sender')
-      }
+      checkSender(channel, event)
       onTrusted?.(event.sender)
       return handler(...args)
+    })
+  }
+
+  /** Throws unless the invoke comes from the app's own page. */
+  function checkSender(channel: string, event: IpcMainInvokeEvent): void {
+    const url = event.senderFrame?.url
+    if (!url || !isAllowedNavigation(url, appUrl())) {
+      logger.warn('rejected IPC from untrusted sender', { channel })
+      throw new Error('forbidden sender')
+    }
+  }
+
+  /** Like `handleTrusted`, for a handler that needs the sender and takes no renderer arguments. */
+  function handleTrustedFrom(
+    channel: string,
+    handler: (sender: WebContents) => Promise<unknown>
+  ): void {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent) => {
+      checkSender(channel, event)
+      return handler(event.sender)
     })
   }
 
@@ -136,6 +158,13 @@ export function registerIpc({
     handleTrusted(IPC_CHANNELS.projectsTrust, (request) =>
       handleTrustRequest(request, { projects: runs.projects })
     )
+    // US-002: main's native folder dialog; the renderer sends nothing, gets a key + name back.
+    const pickFolder = runs.pickFolder
+    if (pickFolder) {
+      handleTrustedFrom(IPC_CHANNELS.projectsChoose, (sender) =>
+        runs.projects.choose(() => pickFolder(sender))
+      )
+    }
     // US-003: the user's Allow / Deny, the only way a pending approval is allowed.
     const approvals = runs.approvals
     if (approvals) {

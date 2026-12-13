@@ -21,6 +21,10 @@ import { stateFeed } from './sharedStateFeed'
  * Supervision (US-004): each live run has a Stop button (main TERMs, then KILLs its process
  * group; the row turns `stopped`), and a run main flags as possibly stuck shows a Stop hint.
  *
+ * Choose folder (US-002): main shows the native folder dialog (the panel sends nothing), checks
+ * the folder like a listed one and remembers it; the panel then re-lists and selects the new key,
+ * or shows main's fixed refusal. The first Run there still asks for trust.
+ *
  * Approvals (US-003): a run waiting for an answer whose character is not in the office (no
  * session yet, or no hook events) shows its approval card under its row; when the character is
  * in the office the card stands on it and the row only says so.
@@ -35,6 +39,8 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
   /** The folder waiting for the user's trust answer (key + display name), if any. */
   const [confirm, setConfirm] = useState<{ key: string; name: string } | undefined>(undefined)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  /** True while main's folder dialog is open. */
+  const [choosing, setChoosing] = useState(false)
   /** Runs whose Stop was pressed (button disabled until the run ends). */
   const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
 
@@ -44,17 +50,40 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
 
   useEffect(() => stateFeed().subscribe(setState), [])
 
-  const refreshProjects = useCallback(() => {
+  const refreshProjects = useCallback((select?: string) => {
     window.pixelOffice
       .listProjects()
       .then((list) => {
         const next = Array.isArray(list) ? list : []
         setProjects(next)
         // A pick that left the list is dropped (Run is disabled until a new pick).
-        setProjectKey((key) => (next.some((p) => p.key === key) ? key : ''))
+        setProjectKey((key) => {
+          const wanted = select ?? key
+          return next.some((p) => p.key === wanted) ? wanted : ''
+        })
       })
       .catch((err: unknown) => console.error('[pixel-office] listProjects failed', err))
   }, [])
+
+  /** "Choose folder…": main's dialog; a valid folder is listed and selected. */
+  async function chooseFolder(): Promise<void> {
+    if (choosing) return
+    setChoosing(true)
+    setError(undefined)
+    try {
+      const result = await window.pixelOffice.chooseProject()
+      if (result.ok) {
+        setConfirm(undefined)
+        refreshProjects(result.key)
+      } else if (result.reason !== 'canceled') {
+        setError(result.message)
+      }
+    } catch {
+      setError('Could not open the folder dialog.')
+    } finally {
+      setChoosing(false)
+    }
+  }
 
   // On show: the recent-session list changes while the drawer is closed.
   useEffect(() => {
@@ -149,7 +178,7 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
               setError(undefined)
               setConfirm(undefined)
             }}
-            onFocus={refreshProjects}
+            onFocus={() => refreshProjects()}
           >
             <option value="">
               {projects.length === 0 ? 'No recent projects yet' : 'Pick a project…'}
@@ -160,6 +189,14 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            className="command-choose"
+            onClick={() => void chooseFolder()}
+            disabled={choosing}
+          >
+            Choose folder…
+          </button>
         </div>
         <label htmlFor="command-task" className="command-task-label">
           Task

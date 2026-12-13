@@ -26,6 +26,7 @@ import {
   PREFS_FILE_NAME,
   PREFS_MAX_BYTES,
   REFUSED_PREFS,
+  REMEMBERED_FOLDERS_MAX,
   TRUSTED_FOLDERS_MAX,
   TRUSTED_PATH_MAX_CHARS,
   uiPrefsOf,
@@ -752,6 +753,99 @@ describe('command-center ADR-011: commandTrusted (main-only trusted run folders)
     store.set('commandTrusted', long)
     expect(readFileSync(fileOf(dir)).length).toBeLessThanOrEqual(PREFS_MAX_BYTES)
     expect(createPrefsStore({ dir }).get().commandTrusted).toHaveLength(TRUSTED_FOLDERS_MAX)
+  })
+})
+
+describe('command-center US-002: commandProjects (main-only remembered folders)', () => {
+  const entry = (i: number): { path: string; dev: number; ino: number } => ({
+    path: `/Users/me/chosen${i}`,
+    dev: 16777231,
+    ino: 2000 + i
+  })
+
+  it('is stored most recent first, survives a reload, and is copied by get()', () => {
+    const dir = tempDir()
+    const store = createPrefsStore({ dir })
+    store.set('commandProjects', [entry(2), entry(1)])
+    const reloaded = createPrefsStore({ dir }).get()
+    expect(reloaded.commandProjects).toEqual([entry(2), entry(1)])
+    reloaded.commandProjects![0]!.path = '/x'
+    expect(store.get().commandProjects![0]!.path).toBe('/Users/me/chosen2')
+    store.set('commandProjects', undefined)
+    expect('commandProjects' in createPrefsStore({ dir }).get()).toBe(false)
+  })
+
+  it('never reaches the renderer and is not a UI key', () => {
+    expect(isUiPrefKey('commandProjects')).toBe(false)
+    expect(uiPrefsOf({ ...DEFAULT_PREFS, commandProjects: [entry(1)] })).toEqual(DEFAULT_PREFS)
+  })
+
+  it('set refuses invalid lists (also paths over the byte limit)', () => {
+    const store = createPrefsStore({ dir: tempDir() })
+    for (const bad of [
+      'x',
+      [{ path: 'relative', dev: 1, ino: 1 }],
+      [{ path: '/a\u0000b', dev: 1, ino: 1 }],
+      [{ path: '/a', dev: 1, ino: -2 }],
+      [{ path: `/${'x'.repeat(TRUSTED_PATH_MAX_CHARS)}`, dev: 1, ino: 1 }],
+      // 601 UTF-16 units but 1 201 UTF-8 bytes: longer than any macOS real path.
+      [{ path: `/${'é'.repeat(600)}`, dev: 1, ino: 1 }],
+      Array.from({ length: REMEMBERED_FOLDERS_MAX + 1 }, (_, i) => entry(i))
+    ]) {
+      expect(() => store.set('commandProjects', bad as Prefs['commandProjects'])).toThrow(TypeError)
+    }
+    expect(store.get().commandProjects).toBeUndefined()
+  })
+
+  it('parse of a hostile list keeps valid entries only, the first REMEMBERED_FOLDERS_MAX', () => {
+    const list = [
+      { path: 'rel', dev: 1, ino: 1 },
+      null,
+      'str',
+      { path: '/ok', dev: 'x', ino: 1 },
+      { path: '/p\u202e', dev: 1, ino: 1, extra: 'dropped' },
+      ...Array.from({ length: REMEMBERED_FOLDERS_MAX + 5 }, (_, i) => entry(i))
+    ]
+    const { prefs, dropped } = parsePrefs({ commandProjects: list })
+    expect(prefs.commandProjects).toHaveLength(REMEMBERED_FOLDERS_MAX)
+    // Format characters are not control characters: kept, but never displayed raw (sanitised names).
+    expect(prefs.commandProjects![0]).toEqual({ path: '/p\u202e', dev: 1, ino: 1 })
+    expect(prefs.commandProjects![1]).toEqual(entry(0))
+    expect(dropped).toEqual([])
+    expect(parsePrefs({ commandProjects: { a: 1 } }).dropped).toEqual(['commandProjects'])
+    // A huge hostile array is not walked in full.
+    const huge = Array.from({ length: 100_000 }, (_, i) => entry(i))
+    expect(parsePrefs({ commandProjects: huge }).prefs.commandProjects).toHaveLength(
+      REMEMBERED_FOLDERS_MAX
+    )
+  })
+
+  it('full trusted + remembered lists of worst-case paths still fit under PREFS_MAX_BYTES', () => {
+    const dir = tempDir()
+    const store = createPrefsStore({ dir })
+    // `"` doubles in JSON: the most a valid path can grow (control characters are refused).
+    const worst = (tag: string, i: number): { path: string; dev: number; ino: number } => ({
+      path: `/${tag}${i}`.padEnd(TRUSTED_PATH_MAX_CHARS, '"'),
+      dev: Number.MAX_SAFE_INTEGER,
+      ino: Number.MAX_SAFE_INTEGER
+    })
+    store.set(
+      'commandTrusted',
+      Array.from({ length: TRUSTED_FOLDERS_MAX }, (_, i) => worst('t', i))
+    )
+    store.set(
+      'commandProjects',
+      Array.from({ length: REMEMBERED_FOLDERS_MAX }, (_, i) => worst('r', i))
+    )
+    store.set('bounds', { x: -99_999, y: -99_999, width: 99_999, height: 99_999 })
+    store.set('normalBounds', { x: -99_999, y: -99_999, width: 99_999, height: 99_999 })
+    const bytes = readFileSync(fileOf(dir)).length
+    expect(bytes).toBeGreaterThan(140_000)
+    expect(bytes).toBeLessThanOrEqual(PREFS_MAX_BYTES)
+    const reloaded = createPrefsStore({ dir }).get()
+    expect(reloaded.commandTrusted).toHaveLength(TRUSTED_FOLDERS_MAX)
+    expect(reloaded.commandProjects).toHaveLength(REMEMBERED_FOLDERS_MAX)
+    expect(reloaded.hideTargets).toBe(false)
   })
 })
 

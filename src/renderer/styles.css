@@ -810,6 +810,22 @@ body,
   padding: 0.15rem 0.3rem;
 }
 
+.command-choose {
+  flex: none;
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.command-choose:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 .command-task-label {
   opacity: 0.8;
 }
