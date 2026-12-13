@@ -120,14 +120,24 @@ export function toolNameOf(payload: Record<string, unknown>): string {
  * splits a surrogate pair.
  */
 export function capPreview(text: string, max = APPROVAL_PREVIEW_MAX_CHARS): string {
-  if (text.length <= max) return text
+  return capLayout(text, max).out
+}
+
+/**
+ * capPreview's result plus where it cut: `text[headEnd, tailStart)` is the part left out
+ * (headEnd = tailStart = text.length when nothing was cut).
+ */
+function capLayout(text: string, max: number): { out: string; headEnd: number; tailStart: number } {
+  if (text.length <= max) return { out: text, headEnd: text.length, tailStart: text.length }
   const marker = ` (${Array.from(text).length} chars)`
   const room = Math.max(0, max - PREVIEW_CUT.length - marker.length)
   const tailUnits = Math.min(PREVIEW_TAIL_CHARS, Math.floor(room / 2))
   const headUnits = room - tailUnits
-  const head = text.slice(0, pairSafeEnd(text, headUnits)).trimEnd()
-  const tail = text.slice(pairSafeStart(text, text.length - tailUnits)).trimStart()
-  return `${head}${PREVIEW_CUT}${tail}${marker}`
+  const headEnd = pairSafeEnd(text, headUnits)
+  const tailStart = pairSafeStart(text, text.length - tailUnits)
+  const head = text.slice(0, headEnd).trimEnd()
+  const tail = text.slice(tailStart).trimStart()
+  return { out: `${head}${PREVIEW_CUT}${tail}${marker}`, headEnd, tailStart }
 }
 
 /** Shown when a tool's input has nothing the card can show (sec CC-EPIC-L2). */
@@ -212,22 +222,123 @@ function multiEditPreview(record: Record<string, unknown>): string | undefined {
   )
 }
 
+/** Deepest nesting a non-string field is serialised to; deeper counts as not shown. */
+const PREVIEW_JSON_MAX_DEPTH = 32
+/** Longest serialisation of one field (the body is ≤ 64 KiB); longer counts as not shown. */
+const PREVIEW_JSON_MAX_UNITS = 128 * 1024
+
+/** Thrown when a value cannot be shown as compact JSON within the guards. */
+class NotSerialisable extends Error {}
+
 /**
- * Any other tool (MCP tools included): `key: value` for each string field with something
- * printable, keys in code-unit order (stable whatever order the payload used), cleaned, joined
- * and capped as one text (head + tail + length marker). Undefined when no field is printable.
+ * Compact JSON of a JSON-like value with object keys in code-unit order (stable whatever order
+ * the payload used). Throws NotSerialisable on a cycle, a non-JSON value (undefined, function,
+ * symbol, bigint), nesting deeper than PREVIEW_JSON_MAX_DEPTH or output longer than
+ * PREVIEW_JSON_MAX_UNITS — such a field is never shown half-serialised.
+ */
+function compactJson(value: unknown): string {
+  const parts: string[] = []
+  let units = 0
+  const seen = new Set<object>()
+  const emit = (part: string): void => {
+    units += part.length
+    if (units > PREVIEW_JSON_MAX_UNITS) throw new NotSerialisable()
+    parts.push(part)
+  }
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null) return emit('null')
+    switch (typeof node) {
+      case 'string':
+        return emit(JSON.stringify(node))
+      case 'boolean':
+        return emit(node ? 'true' : 'false')
+      case 'number':
+        return emit(Number.isFinite(node) ? JSON.stringify(node) : 'null')
+      case 'object':
+        break
+      default:
+        throw new NotSerialisable()
+    }
+    const object = node as object
+    if (depth >= PREVIEW_JSON_MAX_DEPTH || seen.has(object)) throw new NotSerialisable()
+    seen.add(object)
+    if (Array.isArray(object)) {
+      emit('[')
+      object.forEach((item: unknown, index) => {
+        if (index > 0) emit(',')
+        walk(item, depth + 1)
+      })
+      emit(']')
+    } else {
+      const record = object as Record<string, unknown>
+      emit('{')
+      Object.keys(record)
+        .sort()
+        .forEach((key, index) => {
+          if (index > 0) emit(',')
+          emit(`${JSON.stringify(key)}:`)
+          walk(record[key], depth + 1)
+        })
+      emit('}')
+    }
+    seen.delete(object)
+  }
+  walk(value, 0)
+  return parts.join('')
+}
+
+/** `(+N field(s) not shown)`, appended to a generic preview that left whole fields out. */
+export const fieldsNotShown = (count: number): string =>
+  `(+${count} ${count === 1 ? 'field' : 'fields'} not shown)`
+
+/**
+ * Any other tool (MCP tools included): `key: value` for each field with something printable —
+ * strings as they are, every other value as compact JSON (sec CC-EPIC-L3: arrays, objects,
+ * numbers, booleans and null are never dropped silently) — keys in code-unit order, cleaned,
+ * joined and capped as one text (head + tail + length marker). When a whole field is left out
+ * (not serialisable, or entirely inside the cut middle), ` (+N fields not shown)` is appended;
+ * its length is reserved before capping, so the cap never cuts it and the total stays ≤ 300.
+ * Undefined when no field is printable.
  */
 function pairsPreview(record: Record<string, unknown>): string | undefined {
   const pairs: string[] = []
-  for (const key of Object.keys(record).sort()) {
+  const keys = Object.keys(record).sort()
+  let omitted = 0
+  for (const key of keys) {
     const value = record[key]
-    if (typeof value !== 'string') continue
+    let raw: string
+    if (typeof value === 'string') {
+      raw = value
+    } else {
+      try {
+        raw = compactJson(value)
+      } catch {
+        omitted++
+        continue
+      }
+    }
     const name = clean(key)
-    const text = clean(value)
+    const text = clean(raw)
     if (text === '') continue
     pairs.push(`${name === '' ? '?' : name}: ${text}`)
   }
-  return pairs.length === 0 ? undefined : capPreview(pairs.join(PAIR_SEPARATOR))
+  if (pairs.length === 0) return undefined
+  const joined = pairs.join(PAIR_SEPARATOR)
+  if (omitted === 0 && joined.length <= APPROVAL_PREVIEW_MAX_CHARS) return joined
+  // Reserve the longest note this record can need (N ≤ number of keys).
+  const reserved = 1 + fieldsNotShown(keys.length).length
+  const { out, headEnd, tailStart } = capLayout(joined, APPROVAL_PREVIEW_MAX_CHARS - reserved)
+  let hidden = 0
+  let start = 0
+  for (const pair of pairs) {
+    const end = start + pair.length
+    if (start >= headEnd && end <= tailStart) hidden++
+    start = end + PAIR_SEPARATOR.length
+  }
+  const notShown = omitted + hidden
+  // Nothing left out whole: the cut (if any) is marked by capPreview alone, with the full budget.
+  if (notShown === 0) return capPreview(joined)
+  return `${out} ${fieldsNotShown(notShown)}`
 }
 
 /** Preview builders of the tools that need more than PREVIEW_FIELDS (sec CC-EPIC-L2). */
@@ -247,8 +358,8 @@ const TOOL_PREVIEWS: Record<string, (record: Record<string, unknown>) => string 
  *   `<file_path> (N edits): <new_string> · …`.
  * - Bash, Read, Glob, Grep, WebFetch and the like: the first non-empty command / file_path / url
  *   / pattern; a value with nothing printable shows UNPRINTABLE_PREVIEW.
- * - Any other tool, or one of the above without its fields: `key: value` pairs of the string
- *   fields.
+ * - Any other tool, or one of the above without its fields: `key: value` pairs, non-string
+ *   values as compact JSON, `(+N fields not shown)` when whole fields are left out.
  * - Nothing printable at all: INPUT_NOT_SHOWN, so the card never looks complete when it is not.
  * Never logged.
  */

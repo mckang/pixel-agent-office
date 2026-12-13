@@ -159,14 +159,15 @@ describe('sec CC-EPIC-L2: field tools keep their field; every other tool shows i
     )
   })
 
-  it('MCP and unknown tools: key: value pairs of string fields, keys sorted (stable)', () => {
+  it('MCP and unknown tools: key: value pairs, keys sorted (stable)', () => {
     const a = previewOf(
       payload('mcp__github__create_issue', { title: 'Hi', body: 'rm -rf', labels: ['x'], n: 3 })
     )
     const b = previewOf(
       payload('mcp__github__create_issue', { n: 3, labels: ['x'], body: 'rm -rf', title: 'Hi' })
     )
-    expect(a).toBe('body: rm -rf · title: Hi')
+    // Non-string fields as compact JSON since sec CC-EPIC-L3 (INT-6).
+    expect(a).toBe('body: rm -rf · labels: ["x"] · n: 3 · title: Hi')
     expect(b).toBe(a)
     expect(
       previewOf(payload('NotebookEdit', { notebook_path: '/p/n.ipynb', new_source: 'x' }))
@@ -200,9 +201,6 @@ describe('sec CC-EPIC-L2: field tools keep their field; every other tool shows i
 
   it('nothing printable at all: the fixed marker, never blank', () => {
     expect(INPUT_NOT_SHOWN).toBe('Input not shown — Deny if unsure')
-    expect(previewOf(payload('mcp__x__y', { nested: { cmd: 'rm -rf ~' }, n: 1 }))).toBe(
-      INPUT_NOT_SHOWN
-    )
     expect(previewOf(payload('mcp__x__y', {}))).toBe(INPUT_NOT_SHOWN)
     expect(previewOf(payload('mcp__x__y', [1, 2]))).toBe(INPUT_NOT_SHOWN)
     expect(previewOf(payload('mcp__x__y', 'rm -rf ~'))).toBe(INPUT_NOT_SHOWN)
