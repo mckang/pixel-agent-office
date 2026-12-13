@@ -4,6 +4,9 @@
 // the prompt (the argument after `--`, else the last positional) and plays a stream-json
 // scenario chosen by FAKE_CLAUDE_SCENARIO:
 //   success (default)  init, assistant text, result (FAKE_CLAUDE_RESULT), exit 0
+//   stream             a realistic stream-json run (INT-4, real-CLI M3): hook system messages,
+//                      init, assistant text + tool_use, user tool_result, assistant text,
+//                      result (FAKE_CLAUDE_RESULT), exit 0; nothing over-long or invalid
 //   fail               init, error result (is_error, no `result` text), exit 1
 //   no-init            result only, exit 0
 //   noisy              non-JSON lines, an over-long line, a partial line split across writes,
@@ -27,6 +30,9 @@
 //                      (joined by "; "), exit 0. FAKE_CLAUDE_PERMISSION_TOOL (default Bash) and
 //                      FAKE_CLAUDE_PERMISSION_INPUT (JSON, default {"command":"ls -la"}) shape the
 //                      payload; FAKE_CLAUDE_PERMISSION_PAYLOAD (JSON) replaces it entirely.
+//                      Like the real CLI 2.1.339 (INT-3, real-CLI M2) the payload has no
+//                      `tool_use_id` (but a `prompt_id`); FAKE_CLAUDE_PERMISSION_TOOL_USE_ID
+//                      =per-request adds `toolu_fake_<n>` per request, =same one shared id.
 //                      FAKE_CLAUDE_PERMISSION_GATE_DIR=<dir> (INT-1, sec CC-US003-L4): before
 //                      asking, waits for `<dir>/<runId>.ask` (ask as above) or
 //                      `<dir>/<runId>.churn`: first FAKE_CLAUDE_CHURN_CYCLES (default 8) requests
@@ -133,6 +139,14 @@ const settingsHook = () => {
   }
 }
 
+/** `tool_use_id` only when asked for: the real CLI's PermissionRequest has none (M2). */
+const toolUseIdField = (index) => {
+  const mode = env.FAKE_CLAUDE_PERMISSION_TOOL_USE_ID
+  if (mode === 'per-request') return { tool_use_id: `toolu_fake_${index}` }
+  if (mode === 'same') return { tool_use_id: 'toolu_fake_same' }
+  return {}
+}
+
 const permissionPayload = (index) => {
   if (env.FAKE_CLAUDE_PERMISSION_PAYLOAD) return env.FAKE_CLAUDE_PERMISSION_PAYLOAD
   return JSON.stringify({
@@ -143,7 +157,9 @@ const permissionPayload = (index) => {
     hook_event_name: 'PermissionRequest',
     tool_name: env.FAKE_CLAUDE_PERMISSION_TOOL ?? 'Bash',
     tool_input: JSON.parse(env.FAKE_CLAUDE_PERMISSION_INPUT ?? '{"command":"ls -la"}'),
-    tool_use_id: `toolu_fake_${index}`,
+    ...toolUseIdField(index),
+    prompt_id: `prompt_fake_${process.pid}`,
+    effort: 'medium',
     permission_suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session' }]
   })
 }
@@ -249,6 +265,45 @@ async function main() {
       await result({ subtype: 'error_during_execution', is_error: true })
       process.exitCode = 1
       break
+    case 'stream': {
+      // Shapes as `claude -p --output-format stream-json --verbose` prints them (trimmed).
+      record()
+      await send({
+        type: 'system',
+        subtype: 'hook_started',
+        hook_name: 'SessionStart:startup',
+        session_id: sessionId
+      })
+      await send({
+        type: 'system',
+        subtype: 'hook_response',
+        hook_name: 'SessionStart:startup',
+        exit_code: 0,
+        session_id: sessionId
+      })
+      await init()
+      await assistant('Let me check the folder.')
+      await send({
+        type: 'assistant',
+        session_id: sessionId,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'toolu_s1', name: 'Bash', input: { command: 'ls' } }]
+        }
+      })
+      await send({
+        type: 'user',
+        session_id: sessionId,
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_s1', content: 'README.md' }]
+        }
+      })
+      await assistant('The folder has a README.')
+      await result({ subtype: 'success', is_error: false, result: env.FAKE_CLAUDE_RESULT ?? 'ok' })
+      process.exitCode = 0
+      break
+    }
     case 'no-init':
       record()
       await result({ subtype: 'success', is_error: false, result: 'done without init' })

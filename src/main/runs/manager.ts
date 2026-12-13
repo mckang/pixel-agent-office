@@ -177,9 +177,16 @@ export function sanitizeSummary(text: string): string {
 }
 
 export type StreamMessage =
-  { kind: 'init'; sessionId: string } | { kind: 'result'; text?: string; isError: boolean }
+  | { kind: 'init'; sessionId: string }
+  | { kind: 'result'; text?: string; isError: boolean }
+  /** A valid stream-json message the manager does not use (assistant, user, hook, …). */
+  | { kind: 'other' }
 
-/** The stream-json messages the manager uses; anything else (or invalid JSON) → undefined. */
+/**
+ * The stream-json messages the manager uses (init, result); any other JSON object → `other`;
+ * a line that is not a JSON object, or an init without a usable session id → undefined (counted
+ * as unparsable).
+ */
 export function parseStreamLine(line: string): StreamMessage | undefined {
   let value: unknown
   try {
@@ -202,7 +209,7 @@ export function parseStreamLine(line: string): StreamMessage | undefined {
       isError: record.is_error === true
     }
   }
-  return undefined
+  return { kind: 'other' }
 }
 
 export interface LineSplitter {
@@ -383,6 +390,7 @@ interface RunRecord {
   exitCode: number | null
   exited: boolean
   finalised: boolean
+  /** Stream lines dropped: over STREAM_LINE_MAX_CHARS, or not a stream-json object. */
   skipped: number
   killTimer?: unknown
   closeTimer?: unknown
@@ -569,6 +577,8 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       exitCode: code ?? null,
       durationMs: view.endedAt - view.startedAt
     })
+    // Only lines that were too long or not stream-json (INT-4, real-CLI M3); the assistant,
+    // user and hook messages the manager simply does not use are not counted.
     if (record.skipped > 0) {
       logger.info('run stream lines skipped', { runId: view.id, skipped: record.skipped })
     }
@@ -591,6 +601,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       if (line.trim() !== '') record.skipped++
       return
     }
+    if (message.kind === 'other') return
     if (message.kind === 'init') {
       if (record.sessionId !== undefined) return
       record.sessionId = message.sessionId

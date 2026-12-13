@@ -2,8 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { PROJECT_TRUST_WARNING, type OfficeState, type ProjectOption } from '../../shared/types'
 import { ApprovalCard } from './ApprovalCard'
 import { cardLayout } from './approvalArming'
-import { useAnchored } from './approvalHooks'
-import { APPROVAL_IN_OFFICE_TEXT, approvalCards, type ApprovalCardModel } from './approvalModel'
+import { useAnchored, usePanelShown } from './approvalHooks'
+import {
+  APPROVAL_IN_OFFICE_TEXT,
+  approvalCards,
+  cardPlace,
+  type ApprovalCardModel
+} from './approvalModel'
 import { projectLabel, runGate, runRows, STUCK_HINT } from './commandModel'
 import { stateFeed } from './sharedStateFeed'
 
@@ -26,9 +31,10 @@ import { stateFeed } from './sharedStateFeed'
  * the folder like a listed one and remembers it; the panel then re-lists and selects the new key,
  * or shows main's fixed refusal. The first Run there still asks for trust.
  *
- * Approvals (US-003): a run waiting for an answer whose character is not in the office (no
- * session yet, or no hook events) shows its approval card under its row; when the character is
- * in the office the card stands on it and the row only says so.
+ * Approvals (US-003): a run waiting for an answer shows its approval card under its row while
+ * the panel is shown (INT-4: the open drawer would cover a card on the character), or while its
+ * character is not in the office (no session yet, or no hook events). With the drawer closed and
+ * the character in the office, the card stands on it and the row only says so.
  */
 export function CommandPanel({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectOption[]>([])
@@ -316,7 +322,8 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
 /** A run row's approval: the card itself, or a pointer to it when it is in the office. */
 function RunApproval({ card }: { card: ApprovalCardModel }): React.JSX.Element {
   const anchored = useAnchored(card.sessionId)
-  if (anchored) {
+  const panelShown = usePanelShown()
+  if (cardPlace(anchored, panelShown) === 'office') {
     return (
       <p className="command-run-approval" data-testid="run-approval-note">
         {APPROVAL_IN_OFFICE_TEXT}

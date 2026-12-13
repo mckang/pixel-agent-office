@@ -3,6 +3,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { OfficeState } from '../../shared/types'
 import { approvalAnchors } from './approvalAnchors'
 import { approvalCards, panelCardCount, type ApprovalCardModel } from './approvalModel'
+import { commandPanelShown } from './approvalPlacement'
 import { stateFeed } from './sharedStateFeed'
 
 /** The approval cards of the latest snapshot (re-derived on each snapshot only). */
@@ -16,6 +17,11 @@ export function useApprovalCards(): ApprovalCardModel[] {
 export function useAnchored(sessionId: string | undefined): boolean {
   const signature = useSyncExternalStore(approvalAnchors.subscribe, approvalAnchors.signature)
   return sessionId !== undefined && signature.split('\u0000').includes(sessionId)
+}
+
+/** Whether the Command panel (the drawer) is shown: then every card sits in its run's row. */
+export function usePanelShown(): boolean {
+  return useSyncExternalStore(commandPanelShown.subscribe, commandPanelShown.get)
 }
 
 /**

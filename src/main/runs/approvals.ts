@@ -6,7 +6,10 @@
 // - The decision never comes from the request body: main builds the response JSON. It never holds
 //   `updatedPermissions` (no "allow all") or `updatedInput`; tools that need `updatedInput`
 //   (AskUserQuestion, ExitPlanMode) are denied at once, with no card.
-// - At most MAX_PENDING_PER_RUN pending per run (the rest are denied), and one per tool-use id.
+// - At most MAX_PENDING_PER_RUN pending per run (the rest are denied), and one per tool-use id
+//   when the request carries one. The real CLI (2.1.339) sends no `tool_use_id` in
+//   PermissionRequest (INT-3/INT-4, real-CLI M2): such requests are never deduplicated, each gets
+//   its own card, and the per-run cap alone bounds the queue.
 // - The card model holds the tool name and a sanitised, capped preview of the tool input; neither
 //   the input nor the preview is ever logged. Logs: decision kind (allow / deny / timeout), tool
 //   name and run id only.
@@ -131,6 +134,7 @@ export function previewOf(payload: Record<string, unknown>): string {
   return ''
 }
 
+/** The request's tool-use id, if it has a usable one (absent in the real CLI's PermissionRequest). */
 function toolUseIdOf(payload: Record<string, unknown>): string | undefined {
   const raw = Object.hasOwn(payload, 'tool_use_id') ? payload.tool_use_id : undefined
   return typeof raw === 'string' && raw.length > 0 && raw.length <= LIMITS.id ? raw : undefined

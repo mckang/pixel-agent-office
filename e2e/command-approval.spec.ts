@@ -22,6 +22,7 @@ import { expect, test, type ElectronApplication, type Locator, type Page } from 
 import type { PixelOfficeApi, RunView } from '../src/shared/types'
 import type { SceneSummary } from '../src/renderer/engine/scene'
 import {
+  clickCardButton,
   launchApp,
   listeningStatus,
   NO_BREAKS,
@@ -210,15 +211,20 @@ test('AC1/AC2/AC6: card on the run character with the cue; Allow reaches the CLI
   mkdirSync(EVIDENCE_DIR, { recursive: true })
   await window.screenshot({ path: join(EVIDENCE_DIR, 'US-003-card.png') })
 
-  // With the drawer open the run row points at the character instead of showing a second card.
-  await openDrawer(window)
+  // With the drawer closed the run row points at the character instead of a second card.
   await expect(window.getByTestId('run-approval-note')).toHaveText(
     'Waiting for your approval — see its character.'
   )
+  // INT-4 (M1): with the drawer open the card moves into the row (the drawer would cover it on
+  // the character); still one card. Closing the drawer moves it back.
+  await openDrawer(window)
+  await expect(window.getByTestId('run-approval-note')).toHaveCount(0)
   await expect(cards(window)).toHaveCount(1)
+  await expect(cards(window)).toHaveAttribute('data-placement', 'panel')
   await closeDrawer(window)
+  await expect(card).toHaveAttribute('data-placement', 'office')
 
-  await card.getByRole('button', { name: 'Allow' }).click()
+  await clickCardButton(card, 'Allow')
   expect(await decisions()).toEqual([{ behavior: 'allow' }])
   await expect(cards(window)).toHaveCount(0)
   await expect.poll(async () => (await runs(window))[0]?.status).toBe('done')

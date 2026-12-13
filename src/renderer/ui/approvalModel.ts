@@ -44,6 +44,17 @@ export function labelWithCut(text: unknown, maxChars: number): string {
   return `${chars.slice(0, maxChars - 1).join('')}${ELLIPSIS}`
 }
 
+/**
+ * Where a run's approval card is shown (INT-4, real-CLI M1): while the Command panel (the drawer)
+ * is shown, always in the run's row, because the open drawer would lie over a card on the
+ * character; otherwise on the character when it is in the office (`anchored`), else in the row
+ * (the closed drawer's toggle then says so, QA F4). One place per card, never both: the office
+ * and the panel both derive it from the same two inputs.
+ */
+export function cardPlace(anchored: boolean, panelShown: boolean): 'office' | 'panel' {
+  return anchored && !panelShown ? 'office' : 'panel'
+}
+
 /** Shown on a run row while its approval card stands on its character in the office. */
 export const APPROVAL_IN_OFFICE_TEXT = 'Waiting for your approval — see its character.'
 

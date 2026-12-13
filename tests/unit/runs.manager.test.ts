@@ -217,14 +217,23 @@ describe('parseStreamLine', () => {
       )
     ).toEqual({ kind: 'init', sessionId: `ab${'c'.repeat(126)}` })
   })
-  it('ignores everything else', () => {
+  it('a valid message it does not use is `other` (INT-4 M3: not counted as skipped)', () => {
+    for (const message of [
+      { type: 'assistant', message: {} },
+      { type: 'user', message: {} },
+      { type: 'system', subtype: 'hook_started' },
+      {}
+    ]) {
+      expect(parseStreamLine(JSON.stringify(message))).toEqual({ kind: 'other' })
+    }
+  })
+  it('a line that is not a stream-json object (or an init without a session id) is undefined', () => {
     for (const line of [
       '',
       'not json',
       '[1,2]',
       'null',
       '"result"',
-      JSON.stringify({ type: 'assistant', message: {} }),
       JSON.stringify({ type: 'system', subtype: 'init' }),
       JSON.stringify({ type: 'system', subtype: 'init', session_id: 7 }),
       JSON.stringify({ type: 'system', subtype: 'init', session_id: '​' })
@@ -378,6 +387,18 @@ describe('run manager with the fake CLI (real processes)', () => {
     expect(runB).toMatchObject({ status: 'done', summary: 'ok' })
     expect(noisy.isAppRun(SESSION)).toBe(true)
     expect(lines.some((line) => line.includes('"skipped":2'))).toBe(true)
+  })
+
+  it('INT-4 M3: a realistic stream (hooks, assistant, tool_use, user, result) skips nothing', async () => {
+    for (const scenario of ['stream', 'success']) {
+      const { logger, lines } = logCapture()
+      const manager = make(scenario, { logger }, { FAKE_CLAUDE_RESULT: 'fine' })
+      const result = await manager.start({ cwd: dir, task: 't' })
+      const [run] = await waitFor(manager, ended((result as { runId: string }).runId))
+      expect(run).toMatchObject({ status: 'done', summary: 'fine', sessionId: SESSION })
+      expect(lines.some((line) => line.includes('run ended'))).toBe(true)
+      expect(lines.join('\n')).not.toContain('run stream lines skipped')
+    }
   })
 
   it('done without a result message gets a fixed summary', async () => {

@@ -546,6 +546,23 @@ describe('approvals (approvals.ts)', () => {
     expect(approvals.pendingFor('r1')).toHaveLength(1)
   })
 
+  it('INT-4 M2: requests without a tool_use_id (the real CLI) are never deduplicated; the cap bounds them', () => {
+    const { approvals } = make()
+    const responses: PermissionDecision[] = []
+    const same = (): Record<string, unknown> => {
+      const payload = payloadOf({ prompt_id: 'p1' })
+      delete payload.tool_use_id
+      return payload
+    }
+    for (let i = 0; i < MAX_PENDING_PER_RUN + 1; i++) {
+      approvals.submit('r1', same(), (d) => responses.push(d))
+    }
+    const cards = approvals.pendingFor('r1')
+    expect(cards).toHaveLength(MAX_PENDING_PER_RUN)
+    expect(new Set(cards.map((c) => c.requestId)).size).toBe(MAX_PENDING_PER_RUN)
+    expect(responses).toEqual([denyResponse('too-many')])
+  })
+
   it.each(['AskUserQuestion', 'ExitPlanMode'])(
     '%s is denied at once with a fixed message, no card',
     (tool) => {
@@ -1209,6 +1226,43 @@ describe('integration: fake CLI → per-run hook → /runs/permission → approv
     const decisions = record().decisions!
     expect(decisions.filter((d) => d?.behavior === 'allow')).toHaveLength(MAX_PENDING_PER_RUN)
     expect(decisions.filter((d) => d?.message === DENY_MESSAGES['too-many'])).toHaveLength(1)
+  })
+
+  it('INT-4 M2: like the real CLI (no tool_use_id), identical requests each get their own card', async () => {
+    await setup({ FAKE_CLAUDE_SCENARIO: 'permission', FAKE_CLAUDE_PERMISSION_COUNT: '3' })
+    const runId = await startRun()
+    await waitFor(() => approvals.pendingFor(runId).length === 3, 15_000, 'cards')
+    for (const card of approvals.pendingFor(runId)) {
+      expect(card).toMatchObject({ tool: 'Bash', preview: 'ls -la' })
+      approvals.decide(runId, card.requestId, true)
+    }
+    await waitFor(ended(runId), 15_000, 'run end')
+    expect(record().decisions).toEqual([
+      { behavior: 'allow' },
+      { behavior: 'allow' },
+      { behavior: 'allow' }
+    ])
+    expect(lines.some((l) => l.meta?.decision === 'deny')).toBe(false)
+  })
+
+  it('M2: a tool_use_id, when present, still dedupes: the same id twice → one card, one denied', async () => {
+    await setup({
+      FAKE_CLAUDE_SCENARIO: 'permission',
+      FAKE_CLAUDE_PERMISSION_COUNT: '2',
+      FAKE_CLAUDE_PERMISSION_TOOL_USE_ID: 'same'
+    })
+    const runId = await startRun()
+    await waitFor(
+      () =>
+        approvals.pendingFor(runId).length === 1 && lines.some((l) => l.meta?.decision === 'deny'),
+      15_000,
+      'card + duplicate'
+    )
+    approvals.decide(runId, approvals.pendingFor(runId)[0].requestId, true)
+    await waitFor(ended(runId), 15_000, 'run end')
+    const decisions = record().decisions!
+    expect(decisions.filter((d) => d?.behavior === 'allow')).toHaveLength(1)
+    expect(decisions.filter((d) => d?.message === DENY_MESSAGES.duplicate)).toHaveLength(1)
   })
 
   it('AskUserQuestion is denied at once and never shown', async () => {

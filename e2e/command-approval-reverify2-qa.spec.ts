@@ -298,7 +298,7 @@ test('QA L2 panel: answering one panel card disarms the other at once; a click a
   ])
 })
 
-test('QA L2 across placements (INT-1): answering an office card leaves a panel card that did not move armed, and Enter answers nothing', async () => {
+test('QA L2 across placements (INT-1; drawer open → both in rows since INT-4): answering one card leaves another that did not move armed, and Enter answers nothing', async () => {
   const window = await start({ FAKE_CLAUDE_SESSION_ID: 'per-run' }, TERMINAL_SESSION)
   const list = await twoPendingRuns(window)
   const [officeRun, panelRun] = list
@@ -311,16 +311,17 @@ test('QA L2 across placements (INT-1): answering an office card leaves a panel c
   await openDrawer(window)
   const office = cardOf(window, officeRun!.id)
   const panel = cardOf(window, panelRun!.id)
-  await expect(office).toHaveAttribute('data-placement', 'office', { timeout: 15_000 })
+  // INT-4 (M1): with the drawer open, the anchored run's card is in its row too.
+  await expect(office).toHaveAttribute('data-placement', 'panel', { timeout: 15_000 })
   await expect(panel).toHaveAttribute('data-placement', 'panel')
   await waitSettled(window)
   await expect(office).toHaveAttribute('data-armed', 'true')
   await expect(panel).toHaveAttribute('data-armed', 'true')
   await recordPresses(window)
   const before = await panel.boundingBox()
-  // The open drawer may lie over the office card: answer it by keyboard (Allow focused + Enter).
-  await office.getByRole('button', { name: 'Allow' }).focus()
-  await window.keyboard.press('Enter')
+  // INT-4: both cards are in the rows now. A keyboard focus() may scroll the panel, which moves
+  // (and re-arms) the card: answer it with the scroll-then-wait-armed click instead.
+  await clickCardButton(office, 'Allow')
   await window.waitForFunction(
     (id) => document.querySelector(`[data-testid="approval-card"][data-run-id="${id}"]`) === null,
     officeRun!.id,

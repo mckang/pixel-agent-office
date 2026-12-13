@@ -10,10 +10,11 @@ import {
 import { flushSync } from 'react-dom'
 import { approvalAnchors } from './approvalAnchors'
 import { cardLayout, createCardArm, type CardRect } from './approvalArming'
-import { useApprovalCards } from './approvalHooks'
+import { useApprovalCards, usePanelShown } from './approvalHooks'
 import {
   APPROVAL_ARM_DELAY_MS,
   canAnswer,
+  cardPlace,
   countdownText,
   layoutCards,
   queueText,
@@ -226,14 +227,21 @@ export function ApprovalCard({
   )
 }
 
-/** The office's approval cards: one per waiting run whose character is in the office. */
+/**
+ * The office's approval cards: one per waiting run whose character is in the office, while the
+ * drawer is closed (INT-4: with it open, the cards sit in the run rows instead).
+ */
 export function OfficeApprovalCards(): React.JSX.Element | null {
   const cards = useApprovalCards()
   const signature = useSyncExternalStore(approvalAnchors.subscribe, approvalAnchors.signature)
+  const panelShown = usePanelShown()
   const anchored = new Set(signature === '' ? [] : signature.split('\u0000'))
   // Stable order (by run) so the first card keeps its spot and later ones move aside (QA F3).
   const shown = cards
-    .filter((c) => c.sessionId !== undefined && anchored.has(c.sessionId))
+    .filter(
+      (c) =>
+        c.sessionId !== undefined && cardPlace(anchored.has(c.sessionId), panelShown) === 'office'
+    )
     .sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0))
   const elements = useRef(new Map<string, HTMLDivElement>())
   // What the layout needs, as a value: the effect re-runs only when it changes.
