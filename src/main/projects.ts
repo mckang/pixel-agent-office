@@ -6,8 +6,9 @@
 // path and hands out opaque keys plus display names (`~/…/name`; colliding names get their
 // nearest differing parent, security CC-US001-L2). Resolving a key re-checks all of it and
 // reports whether the folder is trusted for app runs (ADR-011 decision 2); trusting is done here
-// too, by key. Paths never leave main and are never logged. Electron-free; fs is injectable.
-import type { Stats } from 'node:fs'
+// too, by key. A resolved folder carries a synchronous re-check run right before spawn (same real
+// path, owner, dev/ino and trust; security CC-US001-L3). Paths never leave main and are never logged. Electron-free; fs is injectable.
+import { realpathSync, statSync, type Stats } from 'node:fs'
 import { realpath as fsRealpath, stat as fsStat } from 'node:fs/promises'
 import { basename, dirname, sep } from 'node:path'
 import type { ProjectOption } from '../shared/types'
@@ -139,6 +140,12 @@ export interface ProjectsFs {
   stat: (path: string) => Promise<Pick<Stats, 'isDirectory' | 'uid' | 'dev' | 'ino'>>
 }
 
+/** Synchronous fs for the pre-spawn re-check (no I/O wait between check and spawn). */
+export interface ProjectsSyncFs {
+  realpath: (path: string) => string
+  stat: (path: string) => Pick<Stats, 'isDirectory' | 'uid' | 'dev' | 'ino'>
+}
+
 /** Fixed refusal for a folder owned by another user (ADR-011 decision 1). */
 export const NOT_OWNED_MESSAGE = 'Folder not owned by you'
 
@@ -147,6 +154,8 @@ export interface ProjectListOptions {
   /** The 10x project root of a cwd (ADR-009), undefined when there is none. */
   findRoot?: (cwd: string) => Promise<string | undefined>
   fs?: ProjectsFs
+  /** Sync fs for `recheck` (default: `realpathSync.native` / `statSync`). */
+  syncFs?: ProjectsSyncFs
   max?: number
   /** Our uid (default `process.getuid()`); a run folder must be owned by it. */
   uid?: number
@@ -167,6 +176,11 @@ export interface ProjectList extends ProjectResolver {
 }
 
 const defaultFs: ProjectsFs = { realpath: fsRealpath, stat: fsStat }
+// `.native` is realpath(3), like `fs.promises.realpath`, so both give the same spelling.
+const defaultSyncFs: ProjectsSyncFs = {
+  realpath: (path) => realpathSync.native(path),
+  stat: (path) => statSync(path)
+}
 
 type Usable =
   | { kind: 'ok'; path: string; dev: number; ino: number }
@@ -175,6 +189,7 @@ type Usable =
 
 export function createProjectList(options: ProjectListOptions): ProjectList {
   const fs = options.fs ?? defaultFs
+  const syncFs = options.syncFs ?? defaultSyncFs
   const max = options.max ?? RECENT_PROJECTS_MAX
   const findRoot = options.findRoot ?? (async () => undefined)
   const uid = 'uid' in options ? options.uid : process.getuid?.()
@@ -203,6 +218,24 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       return { kind: 'ok', path: real, dev: stat.dev, ino: stat.ino }
     } catch {
       return { kind: 'refused' }
+    }
+  }
+
+  /**
+   * The pre-spawn re-check of a folder resolved as `folder`: synchronous, fail closed. Anything
+   * different from the resolve (real path, kind, owner, dev/ino) or a lost trust refuses.
+   */
+  const recheckOf = (folder: { path: string; dev: number; ino: number }) => (): boolean => {
+    try {
+      const real = syncFs.realpath(folder.path)
+      if (fold(real) !== fold(folder.path) || refusalOf(real, options.home)) return false
+      const stat = syncFs.stat(real)
+      if (!stat.isDirectory()) return false
+      if (uid !== undefined && stat.uid !== uid) return false
+      if (stat.dev !== folder.dev || stat.ino !== folder.ino) return false
+      return options.trust?.isTrusted({ path: real, dev: stat.dev, ino: stat.ino }) ?? false
+    } catch {
+      return false
     }
   }
 
@@ -248,7 +281,12 @@ export function createProjectList(options: ProjectListOptions): ProjectList {
       const folder = await resolveKey(key)
       if (folder.kind === 'not-owned') return { ok: false, reason: 'not-owned' }
       if (folder.kind !== 'ok') return { ok: false }
-      return { ok: true, path: folder.path, trusted: options.trust?.isTrusted(folder) ?? false }
+      return {
+        ok: true,
+        path: folder.path,
+        trusted: options.trust?.isTrusted(folder) ?? false,
+        recheck: recheckOf(folder)
+      }
     },
     async trust(key) {
       const folder = await resolveKey(key)

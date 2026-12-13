@@ -160,7 +160,12 @@ describe('QA US-001: hostile task text reaches the CLI as one argv element (real
   })
 
   it('NUL and non-string tasks are refused in main (IPC shape) without touching the project', async () => {
-    const resolve = vi.fn(async () => ({ ok: true as const, path: dir, trusted: true }))
+    const resolve = vi.fn(async () => ({
+      ok: true as const,
+      path: dir,
+      trusted: true,
+      recheck: () => true
+    }))
     const start = vi.fn()
     for (const task of ['a\0b', 42, null, { toString: () => 'x' }, ['x']]) {
       const r = await handleStartRequest(

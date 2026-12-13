@@ -12,7 +12,7 @@ import {
 import { appMenuTemplate, isAppMenuKey, MENU_IDS } from './appMenu'
 import { APP_INDEX_URL, APP_SCHEME, createAppProtocolHandler } from './appProtocol'
 import { alreadyRunningMessage, resolveLogsDir, resolvePort, resolveUserDataDir } from './config'
-import { instrumentArg, instrumentationFor, testClaudePathFor } from './demo/gate'
+import { instrumentArg, instrumentationFor, testClaudePathFor, testRunIdleMsFor } from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
 import { EventBus } from './eventBus'
 import { resolveClaudeSettingsPath, SETTINGS_PATH_ENV } from './hooks/installer'
@@ -616,6 +616,9 @@ async function main(): Promise<void> {
   // E2E only (unpackaged + scene probe): a fake `claude` instead of discovery; path not logged.
   const testClaude = testClaudePathFor(process.env, app.isPackaged, instrumentation)
   if (testClaude) runsLogger.warn('claude CLI test override enabled')
+  // E2E only (same gate): a short idle limit so the `stuck` flag shows in seconds (US-004 AC3).
+  const testIdleMs = testRunIdleMsFor(process.env, app.isPackaged, instrumentation)
+  if (testIdleMs !== undefined) runsLogger.warn('run idle limit test override enabled')
   const runs = createRunManager({
     cli: createCliResolver({
       shell: process.env['SHELL'],
@@ -623,8 +626,11 @@ async function main(): Promise<void> {
       logger: runsLogger,
       ...(testClaude && { override: testClaude })
     }),
-    logger: runsLogger
+    logger: runsLogger,
+    ...(testIdleMs !== undefined && { idleLimitMs: testIdleMs })
   })
+  // Idle watchdog (US-004 AC3): any hook event of a run's session counts as activity.
+  bus.on('event', (event) => runs.noteSessionActivity(event.sessionId))
   const quitTasks: Array<() => Promise<unknown>> = [() => runs.stopAll()]
   stopOnQuit(quitTasks)
   // Last resort (forced exit, crash in a quit task): no run's process group outlives the app.

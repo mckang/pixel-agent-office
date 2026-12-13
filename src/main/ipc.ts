@@ -21,7 +21,12 @@ import {
   VISIBILITY_MISMATCH_MESSAGE,
   type VisibilityTrigger
 } from './windowVisibility'
-import { handleStartRequest, handleTrustRequest, type RunManager } from './runs/manager'
+import {
+  handleStartRequest,
+  handleStopRequest,
+  handleTrustRequest,
+  type RunManager
+} from './runs/manager'
 import { toSnapshot } from './state/snapshot'
 import type { StateStore } from './state/store'
 import type { TenxBoardService } from './tenx/service'
@@ -49,12 +54,11 @@ export interface IpcOptions {
    */
   tenx?: Pick<TenxBoardService, 'board' | 'onChange' | 'setVisible' | 'onPoll'>
   /**
-   * App-started runs (command-center US-001): `pixel:runs-start` / `pixel:projects-list` /
-   * `pixel:projects-trust` (ADR-011); the
-   * runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
+   * App-started runs (command-center US-001): `pixel:runs-start` / `pixel:runs-stop` (US-004) /
+   * `pixel:projects-list` / `pixel:projects-trust` (ADR-011); the runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
    */
   runs?: {
-    manager: Pick<RunManager, 'start' | 'list' | 'isAppRun' | 'onChange'>
+    manager: Pick<RunManager, 'start' | 'stop' | 'list' | 'isAppRun' | 'onChange'>
     projects: Pick<ProjectList, 'list' | 'resolve' | 'trust'>
   }
 }
@@ -117,6 +121,10 @@ export function registerIpc({
     handleTrusted(IPC_CHANNELS.projectsList, () => runs.projects.list())
     handleTrusted(IPC_CHANNELS.runsStart, (request) =>
       handleStartRequest(request, { projects: runs.projects, manager: runs.manager })
+    )
+    // US-004: Stop; the run id is shape-checked, unknown / ended runs are no-ops.
+    handleTrusted(IPC_CHANNELS.runsStop, async (request) =>
+      handleStopRequest(request, { manager: runs.manager })
     )
     // ADR-011: the user's explicit "Trust & Run" for a listed key; main records the folder.
     handleTrusted(IPC_CHANNELS.projectsTrust, (request) =>

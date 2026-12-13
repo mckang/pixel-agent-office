@@ -16,15 +16,19 @@
 //                      same process group (QA re-verify F1: only the group SIGKILL ends it)
 //   bg-ignore-term     a TERM-proof node child left in the group (stdio detached), then init +
 //                      result, exit 0 (QA re-verify F1: a finished run's background job)
-//                      Both children exit by themselves after 60 s as a safety net.
+//   child-holds-pipes  like child-ignore-term, but the TERM-proof child inherits stdout/stderr
+//                      (QA US-004: the leader exits, a descendant keeps the pipes open)
+//                      These children exit by themselves after 60 s as a safety net.
 // FAKE_CLAUDE_SESSION_ID sets the session id; FAKE_CLAUDE_DELAY_MS spaces the messages.
-// FAKE_CLAUDE_RECORD=<file> writes {argv, cwd, runId, prompt, pid, childPid?} there as JSON.
+// FAKE_CLAUDE_RECORD=<file> writes {argv, cwd, runId, prompt, pid, childPid?} there as JSON;
+// FAKE_CLAUDE_RECORD_DIR=<dir> writes the same to <dir>/<pid>.json (one file per run).
 // FAKE_CLAUDE_HOLD_FILE=<file>: success / fail wait after init until that file exists (E2E posts
 // the run's hook events meanwhile, then creates it to let the run finish).
 // Plain JS (run directly by node): there are no return types to declare.
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { spawn } from 'node:child_process'
 import { existsSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const args = process.argv.slice(2)
 const env = process.env
@@ -42,18 +46,19 @@ const delay = Number(env.FAKE_CLAUDE_DELAY_MS ?? 0) || 0
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const record = (extra = {}) => {
-  if (!env.FAKE_CLAUDE_RECORD) return
-  writeFileSync(
+  const files = [
     env.FAKE_CLAUDE_RECORD,
-    JSON.stringify({
-      argv: args,
-      cwd: process.cwd(),
-      runId: env.PIXEL_OFFICE_RUN_ID ?? null,
-      prompt,
-      pid: process.pid,
-      ...extra
-    })
-  )
+    env.FAKE_CLAUDE_RECORD_DIR && join(env.FAKE_CLAUDE_RECORD_DIR, `${process.pid}.json`)
+  ].filter(Boolean)
+  const body = JSON.stringify({
+    argv: args,
+    cwd: process.cwd(),
+    runId: env.PIXEL_OFFICE_RUN_ID ?? null,
+    prompt,
+    pid: process.pid,
+    ...extra
+  })
+  for (const file of files) writeFileSync(file, body)
 }
 
 const send = async (message) => {
@@ -128,11 +133,14 @@ async function main() {
       break
     }
     case 'child-ignore-term':
+    case 'child-holds-pipes':
     case 'bg-ignore-term': {
       const child = spawn(
         process.execPath,
         ['-e', "process.on('SIGTERM',()=>{});setTimeout(()=>process.exit(0),60000)"],
-        { stdio: 'ignore' }
+        // child-holds-pipes (QA US-004): the child inherits stdout/stderr, so the pipes stay
+        // open after the leader exits on TERM, until the group SIGKILL.
+        { stdio: scenario === 'child-holds-pipes' ? ['ignore', 'inherit', 'inherit'] : 'ignore' }
       )
       record({ childPid: child.pid })
       if (scenario === 'bg-ignore-term') {

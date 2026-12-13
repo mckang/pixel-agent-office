@@ -162,6 +162,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'sceneProbe',
     'setPref',
     'startRun',
+    // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
+    'stopRun',
     // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
     'trustProject',
     'version'

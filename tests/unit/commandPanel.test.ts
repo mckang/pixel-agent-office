@@ -105,7 +105,8 @@ describe('runRows (AC3)', () => {
       project: 'alpha',
       status: 'running',
       statusText: 'running',
-      summary: ''
+      summary: '',
+      canStop: true
     })
     expect(rows[1]!.statusText).toBe('failed (exit 1)')
     expect(rows[1]!.duration).toBe('0:02')

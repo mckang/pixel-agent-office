@@ -8,6 +8,11 @@
 // tracked until it is gone and signalled on quit. The environment is the app's plus
 // PIXEL_OFFICE_RUN_ID, with PATH from the login shell when discovery captured one (QA F4);
 // no bypass / accept-edits / allow-all flag is ever passed.
+// Supervision (US-004): `stop` is idempotent and a no-op for an unknown or ended run; a stopped
+// run is finalised within 2 s. An idle watchdog flags a live run `stuck` after RUN_IDLE_LIMIT_MS
+// without stdout output or a hook event for its session (never kills it); it holds one timer only
+// while a live, not-stuck run exists. Right before `spawn` the folder is re-checked synchronously
+// (`verifyCwd`, security CC-US001-L3).
 // Logs: run id, status, exit code and duration only — never the task, a path, stdout or stderr.
 // Electron-free; spawn, signals, clock and timers are injectable.
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
@@ -16,12 +21,14 @@ import { basename } from 'node:path'
 import {
   MAX_CONCURRENT_RUNS,
   PROJECT_TRUST_WARNING,
+  RUN_IDLE_LIMIT_MINUTES,
   RUN_SUMMARY_MAX_CHARS,
   RUN_TASK_MAX_CHARS,
   type ProjectTrustResult,
   type RunStartError,
   type RunStartResult,
   type RunStatus,
+  type RunStopResult,
   type RunView
 } from '../../shared/types'
 import { LIMITS, sanitizeDisplay } from '../ingest/schema'
@@ -42,6 +49,14 @@ export const STREAM_LINE_MAX_CHARS = 4 * 1024 * 1024
 export const LINGER_PROBE_MS = 5_000
 /** Leftover process groups tracked at most (oldest dropped from tracking first). */
 export const LINGERING_GROUPS_MAX = 10
+/** No stream output and no hook event for this long → the run is flagged `stuck` (ADR-010 d6). */
+export const RUN_IDLE_LIMIT_MS = RUN_IDLE_LIMIT_MINUTES * 60_000
+/**
+ * After a stopped run's leader exited, how long to wait for the pipes to close before the run is
+ * finalised anyway (a descendant may hold them until the group SIGKILL), so `stopped` shows
+ * within 2 s of Stop.
+ */
+export const STOP_CLOSE_WAIT_MS = 400
 
 /** Fixed messages for refusals and missing summaries; none holds a path or the task. */
 export const RUN_MESSAGES = {
@@ -54,7 +69,8 @@ export const RUN_MESSAGES = {
   busy: `${MAX_CONCURRENT_RUNS} runs at most. Wait for one to finish or stop it.`,
   'cli-not-found': CLI_MESSAGES['not-found'],
   'cli-unsupported': CLI_MESSAGES.unsupported,
-  'spawn-failed': 'Claude Code could not be started.'
+  'spawn-failed': 'Claude Code could not be started.',
+  'folder-changed': 'The folder changed after it was checked. Pick it again and retry.'
 } as const satisfies Record<RunStartError, string>
 
 const SUMMARY_NO_RESULT = 'Finished. No result summary was available.'
@@ -255,18 +271,39 @@ export interface RunManagerOptions {
   logger?: Logger
   maxConcurrent?: number
   killGraceMs?: number
+  /** Idle limit before a live run is flagged `stuck` (default RUN_IDLE_LIMIT_MS). */
+  idleLimitMs?: number
+  /**
+   * Called once when a stop of a live run is requested (Stop button or quit), before its group
+   * is signalled. Hook point for US-003: deny the run's pending approvals.
+   */
+  onStop?: (runId: string) => void
 }
 
 export interface RunStartInput {
   /** Absolute, already validated folder (never logged, never in the model). */
   cwd: string
   task: string
+  /**
+   * Synchronous re-check of the folder (real path, owner, trusted dev/ino), called right before
+   * `spawn`, after the async CLI check; false refuses with `folder-changed` (CC-US001-L3).
+   * `handleStartRequest` always passes it.
+   */
+  verifyCwd?: () => boolean
 }
 
 export interface RunManager {
   start: (input: RunStartInput) => Promise<RunStartResult>
-  /** SIGTERM to a live run's group, SIGKILL after the grace period; false if not live. */
+  /**
+   * SIGTERM to a live run's group, SIGKILL after the grace period; false if not live (unknown
+   * or ended: a no-op). Idempotent: a second call while stopping changes nothing.
+   */
   stop: (runId: string) => boolean
+  /**
+   * A hook event arrived for `sessionId`: activity for the idle watchdog of its live run (clears
+   * `stuck`).
+   */
+  noteSessionActivity: (sessionId: string) => void
   /**
    * Stops every live run and sends SIGTERM to the groups ended runs left behind; resolves once
    * the live runs have ended (or after the grace period + 0.5 s).
@@ -298,6 +335,10 @@ interface RunRecord {
   skipped: number
   killTimer?: unknown
   closeTimer?: unknown
+  /** Main clock of the last stdout chunk or hook event (idle watchdog). */
+  lastActivityAt: number
+  /** Ends the stream and finalises (set once the child's handlers are wired). */
+  finish?: () => void
   ended: Promise<void>
   resolveEnded: () => void
 }
@@ -325,6 +366,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
   const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_RUNS
   const killGraceMs = options.killGraceMs ?? RUN_KILL_GRACE_MS
   const groupAlive = options.groupAlive ?? processGroupAlive
+  const idleLimitMs = options.idleLimitMs ?? RUN_IDLE_LIMIT_MS
   const runs = new Map<string, RunRecord>()
   /**
    * Process groups that outlived their run's leader (background jobs, TERM-proof tools), by run
@@ -334,6 +376,9 @@ export function createRunManager(options: RunManagerOptions): RunManager {
   const listeners = new Set<() => void>()
   /** Starts past the cap check but not yet in `runs` (CLI check in flight). */
   let reserved = 0
+  /** The idle watchdog's single timer and its due time; armed only while it can fire. */
+  let idleTimer: unknown
+  let idleDue = Number.POSITIVE_INFINITY
 
   const emit = (): void => {
     for (const listener of [...listeners]) {
@@ -356,6 +401,52 @@ export function createRunManager(options: RunManagerOptions): RunManager {
   const refuse = (error: RunStartError): RunStartResult => {
     logger.info('run refused', { reason: error })
     return { ok: false, error, message: RUN_MESSAGES[error] }
+  }
+
+  /**
+   * (Re)arms the idle watchdog for the earliest deadline among live, not-stuck runs; no timer at
+   * all when there is none (no idle ticks without a live run).
+   */
+  const armIdle = (): void => {
+    let due = Number.POSITIVE_INFINITY
+    for (const record of runs.values()) {
+      if (isLive(record.view.status) && record.view.stuck !== true) {
+        due = Math.min(due, record.lastActivityAt + idleLimitMs)
+      }
+    }
+    if (idleTimer !== undefined && due === idleDue) return
+    if (idleTimer !== undefined) timers.clearTimeout(idleTimer)
+    idleTimer = undefined
+    idleDue = Number.POSITIVE_INFINITY
+    if (due === Number.POSITIVE_INFINITY) return
+    idleDue = due
+    idleTimer = timers.setTimeout(onIdleTimer, Math.max(0, due - now()))
+  }
+
+  const onIdleTimer = (): void => {
+    idleTimer = undefined
+    idleDue = Number.POSITIVE_INFINITY
+    const at = now()
+    let changed = false
+    for (const record of runs.values()) {
+      if (!isLive(record.view.status) || record.view.stuck === true) continue
+      if (at - record.lastActivityAt < idleLimitMs) continue
+      // Flag only: the user decides (ADR-010 decision 6, no auto-kill).
+      record.view.stuck = true
+      changed = true
+      logger.info('run idle', { runId: record.view.id })
+    }
+    armIdle()
+    if (changed) emit()
+  }
+
+  /** Stream output or a hook event: the run is not idle (a `stuck` flag is cleared). */
+  const noteActivity = (record: RunRecord): void => {
+    record.lastActivityAt = now()
+    if (record.view.stuck !== true) return
+    delete record.view.stuck
+    armIdle()
+    emit()
   }
 
   /** Drops the oldest ended runs beyond ENDED_RUNS_KEPT. */
@@ -402,6 +493,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     if (record.closeTimer !== undefined) timers.clearTimeout(record.closeTimer)
     const view = record.view
     const code = record.exitCode ?? undefined
+    delete view.stuck
     view.endedAt = now()
     if (code !== undefined) view.exitCode = code
     if (record.stopRequested) {
@@ -429,6 +521,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     if (!spawnFailed && record.child) trackLingering(view.id, record.child)
     record.resolveEnded()
     prune()
+    armIdle()
     emit()
   }
 
@@ -455,12 +548,25 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     if (!record || !isLive(record.view.status) || !record.child) return false
     if (record.stopRequested) return true
     record.stopRequested = true
+    try {
+      options.onStop?.(runId)
+    } catch (error) {
+      logger.error('run stop hook failed', {
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
     kill(record.child, 'SIGTERM')
     record.killTimer = timers.setTimeout(() => {
       record.killTimer = undefined
       // Whether or not the leader already exited: the rest of its group goes too.
       if (record.child) kill(record.child, 'SIGKILL')
     }, killGraceMs)
+    // The leader already exited and a descendant holds the pipes: don't wait the full close
+    // wait, so `stopped` shows within 2 s.
+    if (record.exited && record.closeTimer !== undefined && record.finish) {
+      timers.clearTimeout(record.closeTimer)
+      record.closeTimer = timers.setTimeout(record.finish, STOP_CLOSE_WAIT_MS)
+    }
     return true
   }
 
@@ -479,6 +585,15 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       if (!cli.ok) return refuse(cli.reason === 'not-found' ? 'cli-not-found' : 'cli-unsupported')
       // The CLI check is async: another start may have taken the slot meanwhile.
       if (liveCount() >= maxConcurrent) return refuse('busy')
+      // CC-US001-L3: the folder may have been swapped during the CLI check. Re-checked
+      // synchronously, so no I/O wait separates this check from the spawn below.
+      let folderOk: boolean
+      try {
+        folderOk = input.verifyCwd ? input.verifyCwd() === true : true
+      } catch {
+        folderOk = false
+      }
+      if (!folderOk) return refuse('folder-changed')
 
       const id = newRunId()
       let child: ChildProcess
@@ -517,6 +632,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
         exited: false,
         finalised: false,
         skipped: 0,
+        lastActivityAt: now(),
         ended,
         resolveEnded
       }
@@ -529,7 +645,10 @@ export function createRunManager(options: RunManagerOptions): RunManager {
         () => record.skipped++
       )
       child.stdout?.setEncoding('utf8')
-      child.stdout?.on('data', (chunk: string) => lines.push(chunk))
+      child.stdout?.on('data', (chunk: string) => {
+        noteActivity(record)
+        lines.push(chunk)
+      })
       child.stdout?.on('end', () => lines.end())
       // stderr may hold paths or task text: drained, never shown or logged.
       child.stderr?.resume()
@@ -546,14 +665,19 @@ export function createRunManager(options: RunManagerOptions): RunManager {
           finalise(record, true)
         }
       })
+      record.finish = () => {
+        lines.end()
+        finalise(record)
+      }
       child.once('exit', (code) => {
         record.exited = true
         record.exitCode = typeof code === 'number' ? code : null
-        // A descendant may keep the pipes open: finalise anyway after a short wait.
-        record.closeTimer = timers.setTimeout(() => {
-          lines.end()
-          finalise(record)
-        }, RUN_CLOSE_WAIT_MS)
+        // A descendant may keep the pipes open: finalise anyway after a short wait (shorter
+        // after a stop).
+        record.closeTimer = timers.setTimeout(
+          record.finish!,
+          record.stopRequested ? STOP_CLOSE_WAIT_MS : RUN_CLOSE_WAIT_MS
+        )
       })
       child.once('close', (code) => {
         if (!record.exited) {
@@ -563,10 +687,16 @@ export function createRunManager(options: RunManagerOptions): RunManager {
         lines.end()
         finalise(record)
       })
+      armIdle()
       emit()
       return { ok: true, runId: id }
     },
     stop,
+    noteSessionActivity(sessionId) {
+      for (const record of runs.values()) {
+        if (record.sessionId === sessionId && isLive(record.view.status)) noteActivity(record)
+      }
+    },
     async stopAll() {
       // Background jobs of ended runs: TERM now; killAllNow (process exit) sends the KILL.
       for (const entry of lingering.values()) kill(entry.child, 'SIGTERM')
@@ -620,7 +750,17 @@ function errorCode(error: unknown): string {
  * runs (ADR-011), or a refusal (`not-owned`: another user's folder) that never names the path.
  */
 export type ProjectResolution =
-  { ok: true; path: string; trusted: boolean } | { ok: false; reason?: 'not-owned' }
+  | {
+      ok: true
+      path: string
+      trusted: boolean
+      /**
+       * Synchronous re-check right before spawn (CC-US001-L3): same real path, still a
+       * directory owned by us, same dev/ino as resolved, and still trusted.
+       */
+      recheck: () => boolean
+    }
+  | { ok: false; reason?: 'not-owned' }
 
 export interface ProjectResolver {
   /** The folder behind a listed key, re-validated now (owner included). */
@@ -657,7 +797,28 @@ export async function handleStartRequest(
   if (project.trusted !== true) {
     return { ok: false, error: 'needs-trust', message: RUN_MESSAGES['needs-trust'] }
   }
-  return deps.manager.start({ cwd: project.path, task: task.task })
+  // Fail closed: a resolver without the pre-spawn re-check never starts a run.
+  if (typeof project.recheck !== 'function') {
+    return { ok: false, error: 'invalid-project', message: RUN_MESSAGES['invalid-project'] }
+  }
+  return deps.manager.start({ cwd: project.path, task: task.task, verifyCwd: project.recheck })
+}
+
+/** Run ids are UUIDs from main; anything that does not look like an id is refused unseen. */
+const RUN_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/
+
+/**
+ * `runs:stop` (IPC): checks the request shape and stops the run. Unknown, ended or already
+ * stopping runs are no-ops (`ok: false` for the first two); never throws.
+ */
+export function handleStopRequest(
+  raw: unknown,
+  deps: { manager: Pick<RunManager, 'stop'> }
+): RunStopResult {
+  const request = raw as Partial<Record<'runId', unknown>> | null
+  const runId = typeof request === 'object' && request !== null ? request.runId : undefined
+  if (typeof runId !== 'string' || !RUN_ID_PATTERN.test(runId)) return { ok: false }
+  return { ok: deps.manager.stop(runId) }
 }
 
 /**

@@ -104,6 +104,11 @@ export interface PixelOfficeApi {
    * ADR-011); main records it by real path + dev/ino. Never throws for refusals.
    */
   readonly trustProject: (request: ProjectTrustRequest) => Promise<ProjectTrustResult>
+  /**
+   * Stops a live run (command-center US-004): its process group gets SIGTERM, then SIGKILL after
+   * 1.5 s. A no-op for an unknown or ended run; never throws for refusals.
+   */
+  readonly stopRun: (request: RunStopRequest) => Promise<RunStopResult>
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -415,6 +420,24 @@ export interface RunView {
   exitCode?: number
   /** The final result text (sanitised, ≤ RUN_SUMMARY_MAX_CHARS) or a fixed message. */
   summary?: string
+  /**
+   * Live run with no stream output and no hook event for RUN_IDLE_LIMIT_MINUTES (command-center
+   * US-004 AC3): possibly stuck. Never killed automatically; cleared by any output or event.
+   */
+  stuck?: true
+}
+
+/** Idle limit of a run before the panel suggests Stop (ADR-010 decision 6). */
+export const RUN_IDLE_LIMIT_MINUTES = 30
+
+/** `stopRun` argument: the id of a listed run (command-center US-004). */
+export interface RunStopRequest {
+  runId: string
+}
+
+/** `ok: false` when the run is unknown or already ended (nothing was signalled). */
+export interface RunStopResult {
+  ok: boolean
 }
 
 /** Longest result summary shown for a run (design §2). */
@@ -444,6 +467,7 @@ export type RunStartError =
   | 'cli-not-found'
   | 'cli-unsupported'
   | 'spawn-failed'
+  | 'folder-changed'
 
 export type RunStartResult =
   { ok: true; runId: string } | { ok: false; error: RunStartError; message: string }
@@ -547,7 +571,9 @@ export const IPC_CHANNELS = {
   /** renderer -> main (invoke, `RunStartRequest`): returns `RunStartResult` (`runs:start`) */
   runsStart: 'pixel:runs-start',
   /** renderer -> main (invoke, `ProjectTrustRequest`): returns `ProjectTrustResult` (ADR-011) */
-  projectsTrust: 'pixel:projects-trust'
+  projectsTrust: 'pixel:projects-trust',
+  /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
+  runsStop: 'pixel:runs-stop'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

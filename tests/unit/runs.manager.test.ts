@@ -809,7 +809,12 @@ describe('workspace trust and owner refusals in runs:start / projects:trust (ADR
   it('an untrusted folder needs the confirmation; nothing starts', async () => {
     const start = vi.fn(async () => ({ ok: true as const, runId: 'r1' }))
     const projects = {
-      resolve: vi.fn(async () => ({ ok: true as const, path: '/real/p', trusted: false }))
+      resolve: vi.fn(async () => ({
+        ok: true as const,
+        path: '/real/p',
+        trusted: false,
+        recheck: () => true
+      }))
     }
     expect(
       await handleStartRequest({ projectKey: 'f1', task: 'go' }, { projects, manager: { start } })
@@ -888,10 +893,11 @@ describe('workspace trust and owner refusals in runs:start / projects:trust (ADR
 })
 
 describe('handleStartRequest (runs:start)', () => {
+  const recheck = (): boolean => true
   const projects = {
     resolve: vi.fn(async (key: string) =>
       key === 'f1'
-        ? { ok: true as const, path: '/real/proj', trusted: true }
+        ? { ok: true as const, path: '/real/proj', trusted: true, recheck }
         : { ok: false as const }
     )
   }
@@ -903,7 +909,7 @@ describe('handleStartRequest (runs:start)', () => {
       ok: true,
       runId: 'r1'
     })
-    expect(start).toHaveBeenCalledWith({ cwd: '/real/proj', task: 'go' })
+    expect(start).toHaveBeenCalledWith({ cwd: '/real/proj', task: 'go', verifyCwd: recheck })
 
     for (const raw of [
       null,

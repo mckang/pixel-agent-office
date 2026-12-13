@@ -923,8 +923,32 @@ body,
   color: #f08a8a;
 }
 
+.command-run-stopped .command-run-status {
+  color: #b8b8b8;
+}
+
 .command-run-duration {
   opacity: 0.6;
+}
+
+/* command-center US-004: Stop per live run, and the possibly-stuck hint. */
+.command-run-stop {
+  font: inherit;
+  color: inherit;
+  background: #4a2f2f;
+  border: 1px solid #8a5f5f;
+  padding: 0 0.6rem;
+  cursor: pointer;
+}
+
+.command-run-stop:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-run-stuck {
+  margin: 0.3rem 0 0;
+  color: #e6c86e;
 }
 
 .command-run-summary {

@@ -77,6 +77,7 @@ function runSnapshot(run: RunView): RunView {
   if (run.endedAt !== undefined) out.endedAt = run.endedAt
   if (run.exitCode !== undefined) out.exitCode = run.exitCode
   if (run.summary !== undefined) out.summary = run.summary
+  if (run.stuck === true) out.stuck = true
   return out
 }
 

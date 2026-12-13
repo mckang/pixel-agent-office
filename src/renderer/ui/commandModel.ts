@@ -1,8 +1,10 @@
-// Command panel model (command-center US-001): whether Run is allowed, and the run list rows.
+// Command panel model (command-center US-001, US-004): whether Run is allowed, and the run list
+// rows (with Stop for live runs and the possibly-stuck hint).
 // Pure: no DOM, no React. Every string from main (project names, summaries) is sanitised and
 // capped again here before it becomes React text; the panel never sees a path or the task.
 import {
   MAX_CONCURRENT_RUNS,
+  RUN_IDLE_LIMIT_MINUTES,
   RUN_SUMMARY_MAX_CHARS,
   RUN_TASK_MAX_CHARS,
   type ProjectOption,
@@ -33,6 +35,12 @@ export interface RunGate {
   message?: string
 }
 
+/** Shown (and Run disabled) while MAX_CONCURRENT_RUNS runs are live (main refuses the same way). */
+export const CAP_MESSAGE = `${MAX_CONCURRENT_RUNS} runs at most. Wait for one to finish or stop it.`
+
+/** Shown on a live run main flagged `stuck` (US-004 AC3); the user decides, nothing is killed. */
+export const STUCK_HINT = `No output for ${RUN_IDLE_LIMIT_MINUTES} min — Stop?`
+
 /** Shown (and Run disabled) when the task holds a NUL character (QA F2; main refuses it too). */
 export const TASK_NUL_MESSAGE = 'The task contains a NUL character. Remove it and try again.'
 
@@ -60,7 +68,7 @@ export function runGate(input: {
   if (liveRunCount(input.runs) >= MAX_CONCURRENT_RUNS) {
     return {
       enabled: false,
-      message: `${MAX_CONCURRENT_RUNS} runs at most. Wait for one to finish.`
+      message: CAP_MESSAGE
     }
   }
   const listed = input.projects.some((p) => p.key === input.projectKey)
@@ -112,6 +120,10 @@ export interface RunRow {
   /** Run time once it has ended. */
   duration?: string
   summary: string
+  /** Live: the row offers Stop (US-004 AC1). */
+  canStop?: true
+  /** Live and flagged by main's idle watchdog (US-004 AC3): show STUCK_HINT. */
+  stuck?: true
 }
 
 const STATUS_LABELS: Record<RunStatus, string> = {
@@ -138,7 +150,9 @@ export function runRows(runs: readonly RunView[] | undefined): RunRow[] {
       status,
       statusText: `${STATUS_LABELS[status]}${exit}`,
       ...(duration !== undefined && { duration }),
-      summary: summaryText(run.summary)
+      summary: summaryText(run.summary),
+      ...(isLiveRun(status) && { canStop: true as const }),
+      ...(isLiveRun(status) && run.stuck === true && { stuck: true as const })
     }
   })
 }

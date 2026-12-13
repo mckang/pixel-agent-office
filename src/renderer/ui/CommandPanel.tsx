@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { PROJECT_TRUST_WARNING, type OfficeState, type ProjectOption } from '../../shared/types'
-import { projectLabel, runGate, runRows } from './commandModel'
+import { projectLabel, runGate, runRows, STUCK_HINT } from './commandModel'
 import { stateFeed } from './sharedStateFeed'
 
 /**
@@ -14,6 +14,9 @@ import { stateFeed } from './sharedStateFeed'
  * as `needs-trust`; the panel then asks once (folder display name + the ADR's warning, Trust &
  * Run / Cancel). Only Trust & Run calls `trustProject` (main records the folder) and starts the
  * run; Cancel starts nothing.
+ *
+ * Supervision (US-004): each live run has a Stop button (main TERMs, then KILLs its process
+ * group; the row turns `stopped`), and a run main flags as possibly stuck shows a Stop hint.
  */
 export function CommandPanel({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectOption[]>([])
@@ -25,6 +28,8 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
   /** The folder waiting for the user's trust answer (key + display name), if any. */
   const [confirm, setConfirm] = useState<{ key: string; name: string } | undefined>(undefined)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  /** Runs whose Stop was pressed (button disabled until the run ends). */
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
 
   useEffect(() => {
     if (confirm) cancelRef.current?.focus()
@@ -103,6 +108,18 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
   }
 
   const message = error ?? gate.message
+
+  function stop(runId: string): void {
+    setStopping((current) => new Set(current).add(runId))
+    window.pixelOffice.stopRun({ runId }).catch((err: unknown) => {
+      console.error('[pixel-office] stopRun failed', err)
+      setStopping((current) => {
+        const next = new Set(current)
+        next.delete(runId)
+        return next
+      })
+    })
+  }
 
   return (
     <section className="command-panel" aria-labelledby="command-title">
@@ -213,7 +230,23 @@ export function CommandPanel({ visible = true }: { visible?: boolean } = {}): Re
                   {row.statusText}
                 </span>
                 {row.duration && <span className="command-run-duration">{row.duration}</span>}
+                {row.canStop && (
+                  <button
+                    type="button"
+                    className="command-run-stop"
+                    aria-label={`Stop run in ${row.project}`}
+                    disabled={stopping.has(row.id)}
+                    onClick={() => stop(row.id)}
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
+              {row.stuck && (
+                <p className="command-run-stuck" data-testid="run-stuck">
+                  {STUCK_HINT}
+                </p>
+              )}
               {row.summary && (
                 <p className="command-run-summary" data-testid="run-summary">
                   {row.summary}

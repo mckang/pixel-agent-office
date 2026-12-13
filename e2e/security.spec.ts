@@ -90,6 +90,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'sceneProbe',
       'setPref',
       'startRun',
+      // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
+      'stopRun',
       // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
       'trustProject',
       'version'

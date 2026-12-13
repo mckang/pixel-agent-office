@@ -183,13 +183,13 @@ describe('createProjectList (real folders)', () => {
     const second = await projects.list()
     expect(second.map((entry) => entry.key)).toEqual([...first.map((entry) => entry.key)].reverse())
     const beta = second.find((entry) => entry.name.endsWith('beta'))!
-    expect(await projects.resolve(beta.key)).toEqual({
+    expect(await projects.resolve(beta.key)).toMatchObject({
       ok: true,
       path: join(home, 'work', 'beta'),
       trusted: false
     })
     const alpha = second.find((entry) => entry.name.endsWith('alpha'))!
-    expect(await projects.resolve(alpha.key)).toEqual({
+    expect(await projects.resolve(alpha.key)).toMatchObject({
       ok: true,
       path: join(home, 'work', 'alpha'),
       trusted: false
@@ -303,12 +303,92 @@ describe('createProjectList: owner check and workspace trust (ADR-011)', () => {
     expect(await projects.trust(app!.key)).toEqual({ ok: true })
     const st = statSync(join(home, 'work', 'app'))
     expect(stored).toEqual([{ path: join(home, 'work', 'app'), dev: st.dev, ino: st.ino }])
-    expect(await projects.resolve(app!.key)).toEqual({
+    expect(await projects.resolve(app!.key)).toMatchObject({
       ok: true,
       path: join(home, 'work', 'app'),
       trusted: true
     })
     expect(await projects.trust('f999')).toEqual({ ok: false })
+  })
+
+  describe('pre-spawn re-check (security CC-US001-L3)', () => {
+    const appDir = (): string => join(home, 'work', 'app')
+    async function resolvedTrusted(
+      extra: Partial<Parameters<typeof createProjectList>[0]> = {}
+    ): Promise<() => boolean> {
+      const projects = createProjectList({ home, uid, trust, ...extra })
+      projects.noteSessionCwd(appDir())
+      const [app] = await projects.list()
+      await projects.trust(app!.key)
+      const resolved = await projects.resolve(app!.key)
+      if (!resolved.ok) throw new Error('not resolved')
+      expect(resolved.trusted).toBe(true)
+      return resolved.recheck
+    }
+
+    it('passes while nothing changed (and is synchronous)', async () => {
+      const recheck = await resolvedTrusted()
+      expect(recheck()).toBe(true)
+      expect(recheck()).toBe(true)
+    })
+
+    it('refuses a folder swapped for another directory at the same path', async () => {
+      const recheck = await resolvedTrusted()
+      renameSync(appDir(), join(home, 'old-app'))
+      mkdirSync(appDir())
+      expect(recheck()).toBe(false)
+    })
+
+    it('refuses a folder swapped for a symlink (even to a trusted-looking place)', async () => {
+      const recheck = await resolvedTrusted()
+      renameSync(appDir(), join(home, 'old-app'))
+      symlinkSync(join(home, 'old-app'), appDir())
+      expect(recheck()).toBe(false)
+    })
+
+    it('refuses a parent swapped for a symlink to another tree', async () => {
+      const recheck = await resolvedTrusted()
+      mkdirSync(join(base, 'evil', 'app'), { recursive: true })
+      renameSync(join(home, 'work'), join(home, 'work-old'))
+      symlinkSync(join(base, 'evil'), join(home, 'work'))
+      expect(recheck()).toBe(false)
+    })
+
+    it('refuses a removed folder, a lost trust and a changed owner', async () => {
+      const removed = await resolvedTrusted()
+      rmSync(appDir(), { recursive: true })
+      expect(removed()).toBe(false)
+
+      mkdirSync(appDir())
+      const forgotten = await resolvedTrusted()
+      trust.forget(appDir())
+      expect(forgotten()).toBe(false)
+
+      let owner = uid
+      const owned = await resolvedTrusted({
+        syncFs: {
+          realpath: (path) => realpathSync.native(path),
+          stat: (path) => ({ ...statSync(path), uid: owner, isDirectory: () => true })
+        }
+      })
+      expect(owned()).toBe(true)
+      owner = uid + 1
+      expect(owned()).toBe(false)
+    })
+
+    it('fails closed when the sync fs throws', async () => {
+      const recheck = await resolvedTrusted({
+        syncFs: {
+          realpath: () => {
+            throw new Error('EIO')
+          },
+          stat: () => {
+            throw new Error('EIO')
+          }
+        }
+      })
+      expect(recheck()).toBe(false)
+    })
   })
 
   it('a folder replaced at the same path (new inode) is no longer trusted and its entry is dropped', async () => {
