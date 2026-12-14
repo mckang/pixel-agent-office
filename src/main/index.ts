@@ -27,6 +27,7 @@ import {
   instrumentationFor,
   testApprovalTimeoutMsFor,
   testClaudePathFor,
+  testConfirmDeleteFor,
   testFolderDialogFor,
   testFolderPicker,
   testRecordOverridesFor,
@@ -52,6 +53,7 @@ import {
 import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
+import { createRecordingsControl } from './replay/control'
 import { RECORDINGS_DIR } from './replay/retention'
 import { createRecorder } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
@@ -457,7 +459,7 @@ function prefersReducedMotion(): boolean {
  * checkmarks follow the preferences, whoever changed them (tray, drawer). The Reduce motion
  * label is read when the menu is built (at startup); the tray re-reads it on every rebuild.
  */
-function startAppMenu(prefs: PrefsStore): void {
+function startAppMenu(prefs: PrefsStore, onDeleteRecordings: () => void): void {
   const current = prefs.get()
   const menu = Menu.buildFromTemplate(
     appMenuTemplate({
@@ -466,8 +468,10 @@ function startAppMenu(prefs: PrefsStore): void {
       ambientLife: current.ambientLife,
       dayNight: current.dayNight,
       sound: current.sound,
+      recordSessions: current.recordSessions,
       reducedMotion: prefersReducedMotion(),
-      onToggle: (key) => prefs.set(key, !prefs.get()[key])
+      onToggle: (key) => prefs.set(key, !prefs.get()[key]),
+      onDeleteRecordings
     })
   )
   const replaced = Menu.getApplicationMenu()
@@ -609,16 +613,60 @@ async function main(): Promise<void> {
   })
   bus.on('event', (event) => stateStore.apply(event))
   stateStore.start()
+  // Preferences (ADR-004 §4); created here because the recorder follows `recordSessions`.
+  const prefs = createPrefsStore({
+    dir: app.getPath('userData'),
+    logger: createLogger({ scope: 'prefs', file: logFile })
+  })
   // Replay recorder (replay US-001, ADR-012): allow-listed records of every accepted event,
   // queued here (the bus runs after the 202) and written in batches off the ingest path.
   // E2E only (unpackaged + scene probe): short flush, small caps and a fake clock.
   const recordOverrides = testRecordOverridesFor(process.env, app.isPackaged, instrumentation)
   const replayLogger = createLogger({ scope: 'replay', file: logFile })
   if (Object.keys(recordOverrides).length > 0) replayLogger.warn('recorder test override enabled')
+  const recordingsDir = join(app.getPath('userData'), RECORDINGS_DIR)
+  // US-005 (ADR-012 decision 8): the `recordSessions` preference, read for every event (cached).
+  let recordSessions = prefs.get().recordSessions
   const recorder = createRecorder({
-    dir: join(app.getPath('userData'), RECORDINGS_DIR),
+    dir: recordingsDir,
     logger: replayLogger,
+    // Nothing is queued while all recordings are being deleted (it could land in a doomed file).
+    enabled: () => recordSessions && !recordings.deleting,
     ...recordOverrides
+  })
+  // US-005: Delete All Recordings… (app menu, tray, `pixel:recordings-delete`). Confirmed in a
+  // native dialog in main; E2E only (unpackaged + scene probe): a fixed answer instead.
+  const testConfirmDelete = testConfirmDeleteFor(process.env, app.isPackaged, instrumentation)
+  if (testConfirmDelete !== undefined) replayLogger.warn('delete confirm test override enabled')
+  const recordings = createRecordingsControl<WebContents>({
+    dir: recordingsDir,
+    recorder,
+    logger: replayLogger,
+    confirm: async (sender) => {
+      if (testConfirmDelete !== undefined) return testConfirmDelete
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        buttons: ['Cancel', 'Delete'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Delete all recordings?',
+        detail: 'Every recorded session on this Mac is removed. This cannot be undone.'
+      }
+      const win =
+        (sender && BrowserWindow.fromWebContents(sender)) ?? BrowserWindow.getFocusedWindow()
+      const result = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options)
+      return result.response === 1
+    }
+  })
+  const deleteRecordings = (): void => void recordings.deleteAll()
+  // Turned off: what is queued or being written is dropped at once; turned on: from now on only.
+  prefs.onChange((next, changed) => {
+    if (changed !== 'recordSessions' || next.recordSessions === recordSessions) return
+    recordSessions = next.recordSessions
+    replayLogger.info(recordSessions ? 'recording turned on' : 'recording turned off')
+    if (!recordSessions) void recorder.reset()
   })
   bus.on('event', (event) => recorder.record(event))
   recorder.start()
@@ -763,11 +811,7 @@ async function main(): Promise<void> {
   // One limit per run, shared by every window and reload (US-002 AC1).
   const consoleErrors = createConsoleErrorForwarder(logger)
   app.on('before-quit', () => consoleErrors.flush())
-  // Preferences (ADR-004 §4) and runtime notification mutes (used by US-004).
-  const prefs = createPrefsStore({
-    dir: app.getPath('userData'),
-    logger: createLogger({ scope: 'prefs', file: logFile })
-  })
+  // Runtime notification mutes (used by US-004); preferences are created before the recorder.
   const mutes = createMuteStore()
   // A muted session stays muted until it ends (US-004 AC3).
   bus.on('event', (event) => {
@@ -790,7 +834,7 @@ async function main(): Promise<void> {
     logger: createLogger({ scope: 'window', file: logFile })
   })
   app.on('before-quit', () => windowState.flush())
-  startAppMenu(prefs)
+  startAppMenu(prefs, deleteRecordings)
   focusOnSecondInstance(openWindow)
   // Ingest counters for the debug view (US-007 AC2); never served on /health.
   const counters = createIngestCounters()
@@ -846,7 +890,8 @@ async function main(): Promise<void> {
     prefs,
     mutes,
     tenx,
-    runs: { manager: runs, projects, approvals, pickFolder }
+    runs: { manager: runs, projects, approvals, pickFolder },
+    recordings
   })
 
   openWindow()
@@ -912,6 +957,9 @@ async function main(): Promise<void> {
           break
         case 'mute':
           mutes.set(action.sessionId, action.muted)
+          break
+        case 'deleteRecordings':
+          deleteRecordings()
           break
         case 'quit':
           app.quit()

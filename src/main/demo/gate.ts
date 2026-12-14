@@ -202,3 +202,21 @@ export function testRecordOverridesFor(
   if (/^\d{13}$/.test(now)) out.clockOffsetMs = Number(now) - realNow
   return out
 }
+
+/**
+ * Stand-in answer for the "Delete All Recordings…" confirm dialog in E2E (replay US-005): `yes`
+ * deletes, `no` cancels, without a native dialog on screen. Same gate as TEST_CLAUDE_ENV:
+ * unpackaged with the scene probe on only; a packaged app always shows the real dialog.
+ */
+export const TEST_CONFIRM_DELETE_ENV = 'PIXEL_OFFICE_TEST_CONFIRM_DELETE'
+
+/** `TEST_CONFIRM_DELETE_ENV` as a boolean answer when it applies, else undefined. */
+export function testConfirmDeleteFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): boolean | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const answer = env[TEST_CONFIRM_DELETE_ENV]?.trim()
+  return answer === 'yes' ? true : answer === 'no' ? false : undefined
+}

@@ -25,7 +25,8 @@ const PREFS: UiPrefs = {
   hideTargets: false,
   ambientLife: true,
   dayNight: true,
-  sound: false
+  sound: false,
+  recordSessions: true
 }
 
 function session(id: string, extra: Partial<SessionState> = {}): SessionState {
@@ -86,6 +87,8 @@ describe('trayModel', () => {
       TRAY_LABELS.office,
       TRAY_LABELS.ambientLife,
       TRAY_LABELS.dayNight,
+      TRAY_LABELS.recordSessions,
+      TRAY_LABELS.deleteRecordings,
       '---',
       TRAY_LABELS.quit
     ])
@@ -134,7 +137,8 @@ describe('trayModel', () => {
       hideTargets: true,
       ambientLife: true,
       dayNight: true,
-      sound: false
+      sound: false,
+      recordSessions: true
     })
     const items = model.items.filter(
       (i): i is Extract<TrayItem, { type: 'item' }> => i.type === 'item'
@@ -291,24 +295,45 @@ describe('office-life US-007: Office section (Ambient life, Day/night, Sound)', 
         enabled: true,
         checked: true,
         action: { type: 'toggle', key: 'dayNight' }
+      },
+      // replay US-005: Record sessions (default on) and the Delete all recordings… action.
+      {
+        type: 'item',
+        label: 'Record sessions',
+        enabled: true,
+        checked: true,
+        action: { type: 'toggle', key: 'recordSessions' }
+      },
+      {
+        type: 'item',
+        label: 'Delete all recordings…',
+        enabled: true,
+        action: { type: 'deleteRecordings' }
       }
     ])
     expect(labels(model)).not.toContain(TRAY_LABELS.sound)
     // The Office section sits between the window toggles and Quit.
-    expect(labels(model).slice(-7)).toEqual([
+    expect(labels(model).slice(-9)).toEqual([
       TRAY_LABELS.hideTargets,
       '---',
       'Office',
       'Ambient life',
       'Day/night',
+      'Record sessions',
+      'Delete all recordings…',
       '---',
       TRAY_LABELS.quit
     ])
   })
 
   it('checkmarks follow the prefs', () => {
-    const model = modelOf(state, { ...PREFS, ambientLife: false, dayNight: false })
-    expect(office(model).map((i) => i.checked)).toEqual([false, false])
+    const model = modelOf(state, {
+      ...PREFS,
+      ambientLife: false,
+      dayNight: false,
+      recordSessions: false
+    })
+    expect(office(model).map((i) => i.checked)).toEqual([false, false, false, undefined])
   })
 
   it('Reduce motion: Ambient life says it is paused, still toggles the pref; others unchanged', () => {
@@ -327,11 +352,16 @@ describe('office-life US-007: Office section (Ambient life, Day/night, Sound)', 
   })
 
   it('officeToggles: Sound only when the flag allows it (US-008)', () => {
-    expect(officeToggles(false).map(([key]) => key)).toEqual(['ambientLife', 'dayNight'])
+    expect(officeToggles(false).map(([key]) => key)).toEqual([
+      'ambientLife',
+      'dayNight',
+      'recordSessions'
+    ])
     expect(officeToggles(false, true)).toEqual([
       ['ambientLife', 'Ambient life'],
       ['dayNight', 'Day/night'],
-      ['sound', 'Sound']
+      ['sound', 'Sound'],
+      ['recordSessions', 'Record sessions']
     ])
     expect(officeToggles(true, true)[0]).toEqual([
       'ambientLife',

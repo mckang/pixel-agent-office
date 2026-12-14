@@ -85,7 +85,7 @@ test('QA AC1: non-object root, hard link and an unreadable file each start with 
     [
       'non-object root',
       (file) => writeFileSync(file, 'null', { mode: 0o600 }),
-      'preferences file is not a JSON object; using defaults, Hide targets on'
+      'preferences file is not a JSON object; using defaults, Hide targets on, recording off'
     ],
     [
       'hard link',
@@ -94,12 +94,12 @@ test('QA AC1: non-object root, hard link and an unreadable file each start with 
         writeFileSync(other, JSON.stringify({ hideTargets: false }), { mode: 0o600 })
         linkSync(other, file)
       },
-      'preferences path is not a regular file; using defaults, Hide targets on'
+      'preferences path is not a regular file; using defaults, Hide targets on, recording off'
     ],
     [
       'unreadable (mode 0000)',
       (file) => writeFileSync(file, JSON.stringify({ hideTargets: false }), { mode: 0o000 }),
-      'cannot read preferences; using defaults, Hide targets on'
+      'cannot read preferences; using defaults, Hide targets on, recording off'
     ]
   ]
   for (const [name, arrange, msg] of cases) {
@@ -128,6 +128,8 @@ test('QA AC1: non-object root, hard link and an unreadable file each start with 
     // Other toggles keep their defaults.
     expect((await item(launched.app, 'Notifications'))?.checked, name).toBe(true)
     expect((await item(launched.app, 'Always on top'))?.checked, name).toBe(false)
+    // replay US-005 T2: recording fails closed with the file.
+    expect((await item(launched.app, 'Record sessions'))?.checked, name).toBe(false)
     expect((await item(launched.app, 'Compact window'))?.checked, name).toBe(false)
     const l = apps.pop()!
     await Promise.race([l.app.close().catch(() => undefined), pause(10_000)])

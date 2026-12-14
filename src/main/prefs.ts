@@ -7,6 +7,9 @@
 // only a missing file means a first run with the plain defaults.
 // office-life US-007: `ambientLife` / `dayNight` (default on) and `sound` (default off) have no
 // fail-closed rule: a refused file or an invalid value gives their defaults (sound stays off).
+// replay US-005: `recordSessions` (default on) fails closed like `hideTargets`: a refused file or
+// a present but non-boolean value turns recording off for the run; a missing file or a valid file
+// without the key (0.7.0 and older) keeps it on.
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
@@ -88,7 +91,9 @@ export const DEFAULT_PREFS: Readonly<UiPrefs> = Object.freeze({
   // office-life US-007: ambience and day/night on, sound off (the quiet state).
   ambientLife: true,
   dayNight: true,
-  sound: false
+  sound: false,
+  // replay US-005 (ADR-012 decision 8): local recording on by default.
+  recordSessions: true
 })
 
 const BOOLEAN_KEYS = new Set<string>(UI_PREF_KEYS)
@@ -200,7 +205,8 @@ export function uiPrefsOf(prefs: Prefs): UiPrefs {
     hideTargets: prefs.hideTargets,
     ambientLife: prefs.ambientLife,
     dayNight: prefs.dayNight,
-    sound: prefs.sound
+    sound: prefs.sound,
+    recordSessions: prefs.recordSessions
   }
 }
 
@@ -227,19 +233,22 @@ export interface PrefsStoreOptions {
 
 /**
  * The preferences used when the file exists but cannot be used: the defaults with Hide targets
- * on, so a corrupt or tampered file never reveals tool targets on a shared screen (GL-SRE-4).
+ * on, so a corrupt or tampered file never reveals tool targets on a shared screen (GL-SRE-4),
+ * and recording off, so it never starts keeping sessions the user may have turned off (replay
+ * US-005).
  */
 export const REFUSED_PREFS: Readonly<UiPrefs> = Object.freeze({
   ...DEFAULT_PREFS,
-  hideTargets: true
+  hideTargets: true,
+  recordSessions: false
 })
 
 /** Appended to every refusal warning (one line per refusal, never file content). */
-const REFUSED_SUFFIX = 'using defaults, Hide targets on'
+const REFUSED_SUFFIX = 'using defaults, Hide targets on, recording off'
 
 /**
  * Loads `<dir>/preferences.json` and returns the store: defaults if missing, the defaults with
- * Hide targets on if refused (bad JSON, not an object, symlink, non-regular, hard link, foreign
+ * Hide targets on and recording off if refused (bad JSON, not an object, symlink, non-regular, hard link, foreign
  * owner, oversized, read error). The refused file is left as it is until the next change, which
  * replaces it atomically.
  */
@@ -390,11 +399,16 @@ function load(file: string, logger: Logger): Prefs {
   }
   const { prefs, dropped } = parsePrefs(raw)
   if (dropped.length > 0) logger.warn('preferences: dropped unknown or invalid keys', { dropped })
-  // The privacy key fails closed (QA m1 / security MT-US004-L1): a present but non-boolean
-  // `hideTargets` means Hide targets on for this run; other invalid keys keep their defaults.
+  // The privacy keys fail closed (QA m1 / security MT-US004-L1, replay US-005): a present but
+  // non-boolean `hideTargets` means Hide targets on, `recordSessions` recording off, for this run;
+  // other invalid keys keep their defaults.
   if (Object.hasOwn(raw, 'hideTargets') && typeof raw.hideTargets !== 'boolean') {
     logger.warn('preferences: hideTargets invalid; Hide targets on')
     prefs.hideTargets = true
+  }
+  if (Object.hasOwn(raw, 'recordSessions') && typeof raw.recordSessions !== 'boolean') {
+    logger.warn('preferences: recordSessions invalid; recording off')
+    prefs.recordSessions = false
   }
   return prefs
 }

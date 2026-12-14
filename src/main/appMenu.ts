@@ -1,8 +1,9 @@
 // Application menu (glanceability US-007): Electron's default menu plus the window options in
 // View — Compact window (Cmd+Shift+C) and Always on top, both checkboxes that follow the
 // preferences. office-life US-007 adds the office toggles below them (Ambient Life, Day/Night;
-// Sound while `SOUND_TOGGLE_VISIBLE`). Only a type import from Electron, so the template is
-// unit-testable.
+// Sound while `SOUND_TOGGLE_VISIBLE`). replay US-005 adds the recording group after them: a Record
+// Sessions checkbox and Delete All Recordings… (main's confirm dialog). Only a type import from
+// Electron, so the template is unit-testable.
 import type { MenuItemConstructorOptions } from 'electron'
 import { SOUND_TOGGLE_VISIBLE } from '../shared/types'
 
@@ -11,8 +12,12 @@ export const MENU_IDS = {
   alwaysOnTop: 'always-on-top',
   ambientLife: 'ambient-life',
   dayNight: 'day-night',
-  sound: 'sound'
+  sound: 'sound',
+  recordSessions: 'record-sessions'
 } as const
+
+/** View › Delete All Recordings… (replay US-005); an action, not a preference. */
+export const DELETE_RECORDINGS_MENU_ID = 'delete-recordings'
 
 /** The preferences shown as checkboxes in the app menu. */
 export type AppMenuKey = keyof typeof MENU_IDS
@@ -25,7 +30,9 @@ export const MENU_LABELS = {
   ambientLife: 'Ambient Life',
   ambientLifeReducedMotion: 'Ambient Life (paused: Reduce motion)',
   dayNight: 'Day/Night',
-  sound: 'Sound'
+  sound: 'Sound',
+  recordSessions: 'Record Sessions',
+  deleteRecordings: 'Delete All Recordings…'
 } as const
 
 export function isAppMenuKey(key: unknown): key is AppMenuKey {
@@ -38,6 +45,8 @@ export interface AppMenuOptions extends Record<AppMenuKey, boolean> {
   /** Offer the Sound toggle (defaults to `SOUND_TOGGLE_VISIBLE`). */
   soundVisible?: boolean
   onToggle: (key: AppMenuKey) => void
+  /** View › Delete All Recordings… was clicked (main asks for confirmation). */
+  onDeleteRecordings?: () => void
 }
 
 /**
@@ -85,6 +94,13 @@ export function appMenuTemplate(options: AppMenuOptions): MenuItemConstructorOpt
         },
         { type: 'separator' },
         ...office,
+        { type: 'separator' },
+        toggle('recordSessions', MENU_LABELS.recordSessions),
+        {
+          id: DELETE_RECORDINGS_MENU_ID,
+          label: MENU_LABELS.deleteRecordings,
+          click: () => options.onDeleteRecordings?.()
+        },
         { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },

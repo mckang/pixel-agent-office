@@ -67,7 +67,9 @@ describe('parsePrefs', () => {
       hideTargets: false,
       ambientLife: true,
       dayNight: true,
-      sound: false
+      sound: false,
+      // replay US-005: recording on by default.
+      recordSessions: true
     })
     expect(parsePrefs(undefined)).toEqual({ prefs: { ...DEFAULT_PREFS }, dropped: [] })
   })
@@ -191,7 +193,7 @@ describe('createPrefsStore', () => {
     const logger = fakeLogger()
     expect(createPrefsStore({ dir, logger }).get()).toEqual(REFUSED_PREFS)
     expect(logger.lines).toEqual([
-      'warn preferences file is not valid JSON; using defaults, Hide targets on'
+      'warn preferences file is not valid JSON; using defaults, Hide targets on, recording off'
     ])
   })
 
@@ -213,7 +215,8 @@ describe('createPrefsStore', () => {
         'notifications',
         'ambientLife',
         'dayNight',
-        'sound'
+        'sound',
+        'recordSessions'
       ].sort()
     )
   })
@@ -238,7 +241,7 @@ describe('createPrefsStore', () => {
     const store = createPrefsStore({ dir, logger })
     expect(store.get()).toEqual(REFUSED_PREFS)
     expect(logger.lines).toEqual([
-      'warn preferences path is not a regular file; using defaults, Hide targets on'
+      'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
     ])
     store.set('compact', true)
     expect(lstatSync(fileOf(dir)).isFile()).toBe(true)
@@ -254,7 +257,7 @@ describe('createPrefsStore', () => {
     expect(Date.now() - started).toBeLessThan(1_000)
     expect(store.get()).toEqual(REFUSED_PREFS)
     expect(logger.lines).toEqual([
-      'warn preferences path is not a regular file; using defaults, Hide targets on'
+      'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
     ])
     // The next write replaces the FIFO entry with a regular 0600 file.
     store.set('compact', true)
@@ -270,7 +273,7 @@ describe('createPrefsStore', () => {
     const logger = fakeLogger()
     expect(createPrefsStore({ dir, logger }).get()).toEqual(REFUSED_PREFS)
     expect(logger.lines).toEqual([
-      'warn preferences path is not a regular file; using defaults, Hide targets on'
+      'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
     ])
   })
 
@@ -308,7 +311,7 @@ describe('createPrefsStore', () => {
     const store = createPrefsStore({ dir, logger })
     expect(store.get()).toEqual(REFUSED_PREFS)
     expect(logger.lines).toEqual([
-      'warn preferences path is not a regular file; using defaults, Hide targets on'
+      'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
     ])
     expect(modeOf(other)).toBe(0o644)
     // The rename replaces the path entry; the other link keeps its content and mode.
@@ -329,7 +332,7 @@ describe('createPrefsStore', () => {
       const logger = fakeLogger()
       expect(createPrefsStore({ dir, logger }).get()).toEqual(REFUSED_PREFS)
       expect(logger.lines).toEqual([
-        'warn preferences path is not a regular file; using defaults, Hide targets on'
+        'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
       ])
       expect(modeOf(fileOf(dir))).toBe(0o644)
     } finally {
@@ -426,17 +429,17 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
     [
       'bad JSON',
       (dir) => writeFileSync(fileOf(dir), '{"hideTargets": false, SECRET'),
-      /^warn preferences file is not valid JSON; using defaults, Hide targets on$/
+      /^warn preferences file is not valid JSON; using defaults, Hide targets on, recording off$/
     ],
     [
       'valid JSON that is not an object',
       (dir) => writeFileSync(fileOf(dir), '["hideTargets", false]'),
-      /^warn preferences file is not a JSON object; using defaults, Hide targets on$/
+      /^warn preferences file is not a JSON object; using defaults, Hide targets on, recording off$/
     ],
     [
       'empty file',
       (dir) => writeFileSync(fileOf(dir), ''),
-      /^warn preferences file is not valid JSON; using defaults, Hide targets on$/
+      /^warn preferences file is not valid JSON; using defaults, Hide targets on, recording off$/
     ],
     [
       'symlink',
@@ -445,17 +448,17 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
         writeFileSync(target, JSON.stringify({ hideTargets: false }))
         symlinkSync(target, fileOf(dir))
       },
-      /^warn preferences path is not a regular file; using defaults, Hide targets on$/
+      /^warn preferences path is not a regular file; using defaults, Hide targets on, recording off$/
     ],
     [
       'directory (non-regular)',
       (dir) => mkdirSync(fileOf(dir)),
-      /^warn preferences path is not a regular file; using defaults, Hide targets on$/
+      /^warn preferences path is not a regular file; using defaults, Hide targets on, recording off$/
     ],
     [
       'FIFO (non-regular)',
       (dir) => execFileSync('mkfifo', [fileOf(dir)]),
-      /^warn preferences path is not a regular file; using defaults, Hide targets on$/
+      /^warn preferences path is not a regular file; using defaults, Hide targets on, recording off$/
     ],
     [
       'hard link (nlink > 1)',
@@ -464,7 +467,7 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
         writeFileSync(other, JSON.stringify({ hideTargets: false }))
         linkSync(other, fileOf(dir))
       },
-      /^warn preferences path is not a regular file; using defaults, Hide targets on$/
+      /^warn preferences path is not a regular file; using defaults, Hide targets on, recording off$/
     ],
     [
       'oversized',
@@ -473,12 +476,12 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
           fileOf(dir),
           JSON.stringify({ hideTargets: false, pad: 'x'.repeat(PREFS_MAX_BYTES) })
         ),
-      /^warn preferences file too large; using defaults, Hide targets on \{"bytes":\d+\}$/
+      /^warn preferences file too large; using defaults, Hide targets on, recording off \{"bytes":\d+\}$/
     ],
     [
       'read error (EACCES)',
       (dir) => writeFileSync(fileOf(dir), JSON.stringify({ hideTargets: false }), { mode: 0o000 }),
-      /^warn cannot read preferences; using defaults, Hide targets on \{"code":"EACCES"\}$/
+      /^warn cannot read preferences; using defaults, Hide targets on, recording off \{"code":"EACCES"\}$/
     ]
   ]
 
@@ -489,7 +492,7 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
       const before = lstatSync(fileOf(dir))
       const logger = fakeLogger()
       const store = createPrefsStore({ dir, logger })
-      expect(store.get()).toEqual({ ...DEFAULT_PREFS, hideTargets: true })
+      expect(store.get()).toEqual({ ...DEFAULT_PREFS, hideTargets: true, recordSessions: false })
       expect(uiPrefsOf(store.get()).hideTargets).toBe(true)
       expect(logger.lines).toHaveLength(1)
       expect(logger.lines[0]).toMatch(line)
@@ -512,10 +515,11 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
       const logger = fakeLogger()
       expect(createPrefsStore({ dir, logger }).get()).toEqual({
         ...DEFAULT_PREFS,
-        hideTargets: true
+        hideTargets: true,
+        recordSessions: false
       })
       expect(logger.lines).toEqual([
-        'warn preferences path is not a regular file; using defaults, Hide targets on'
+        'warn preferences path is not a regular file; using defaults, Hide targets on, recording off'
       ])
     } finally {
       spy.mockRestore()
@@ -538,10 +542,12 @@ describe('maintenance US-004: a refused preferences file keeps Hide targets on (
     expect(JSON.parse(readFileSync(fileOf(dir), 'utf8'))).toEqual({
       ...DEFAULT_PREFS,
       alwaysOnTop: true,
-      hideTargets: true
+      hideTargets: true,
+      recordSessions: false
     })
-    // The user can still turn it off; the next run reads the file normally.
+    // The user can still turn them back; the next run reads the file normally.
     store.set('hideTargets', false)
+    store.set('recordSessions', true)
     const logger = fakeLogger()
     expect(createPrefsStore({ dir, logger }).get()).toEqual({
       ...DEFAULT_PREFS,
@@ -656,7 +662,7 @@ describe('office-life US-007: ambientLife / dayNight / sound', () => {
     writeFileSync(fileOf(dir), '{not json', { mode: 0o600 })
     const logger = fakeLogger()
     const prefs = createPrefsStore({ dir, logger }).get()
-    expect(prefs).toEqual({ ...DEFAULT_PREFS, hideTargets: true })
+    expect(prefs).toEqual({ ...DEFAULT_PREFS, hideTargets: true, recordSessions: false })
     expect(REFUSED_PREFS).toMatchObject({ ambientLife: true, dayNight: true, sound: false })
     expect(logger.lines).toHaveLength(1)
   })

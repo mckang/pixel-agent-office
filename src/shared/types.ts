@@ -120,6 +120,11 @@ export interface PixelOfficeApi {
    * one request id. A no-op for an unknown or already answered request; never throws for refusals.
    */
   readonly decideRun: (request: RunDecideRequest) => Promise<RunDecideResult>
+  /**
+   * Deletes every recording after the user confirmed it in main's native dialog (replay US-005).
+   * Takes no argument; never throws for refusals.
+   */
+  readonly deleteRecordings: () => Promise<RecordingsDeleteResult>
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -133,7 +138,8 @@ export interface PixelOfficeApi {
 
 /**
  * Boolean UI preferences the renderer may read and set (ADR-004 §4). office-life US-007 (ADR-005
- * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off).
+ * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off). replay US-005 (ADR-012
+ * decision 8): `recordSessions` (default on).
  */
 export const UI_PREF_KEYS = [
   'notifications',
@@ -142,7 +148,8 @@ export const UI_PREF_KEYS = [
   'hideTargets',
   'ambientLife',
   'dayNight',
-  'sound'
+  'sound',
+  'recordSessions'
 ] as const
 export type UiPrefKey = (typeof UI_PREF_KEYS)[number]
 export type UiPrefs = Record<UiPrefKey, boolean>
@@ -552,6 +559,13 @@ export type ProjectChooseResult =
   | { ok: true; key: string; name: string }
   | { ok: false; reason: ProjectChooseRefusal; message: string }
 
+/** Why deleting the recordings failed (replay US-005): fixed reasons, never a path. */
+export type RecordingsDeleteError = 'store-refused' | 'delete-failed' | 'dialog-failed'
+
+/** Result of `pixel:recordings-delete` (replay US-005). */
+export type RecordingsDeleteResult =
+  { deleted: number } | { cancelled: true } | { error: RecordingsDeleteError }
+
 /** The confirmation shown before the first run in a folder (ADR-011 decision 2, verbatim). */
 export const PROJECT_TRUST_WARNING =
   "Claude Code runs here without its usual trust prompt; this folder's Claude Code settings (allow rules, hooks, MCP servers) apply without asking. Trust this folder?"
@@ -649,7 +663,9 @@ export const IPC_CHANNELS = {
   /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
   runsStop: 'pixel:runs-stop',
   /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */
-  runsDecide: 'pixel:runs-decide'
+  runsDecide: 'pixel:runs-decide',
+  /** renderer -> main (invoke, no arguments): returns `RecordingsDeleteResult` (replay US-005) */
+  recordingsDelete: 'pixel:recordings-delete'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

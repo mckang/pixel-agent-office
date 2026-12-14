@@ -33,6 +33,8 @@ export const TRAY_LABELS = {
   ambientLifeReducedMotion: 'Ambient life (paused: Reduce motion)',
   dayNight: 'Day/night',
   sound: 'Sound',
+  recordSessions: 'Record sessions',
+  deleteRecordings: 'Delete all recordings…',
   quit: 'Quit Pixel Office'
 } as const
 
@@ -49,6 +51,7 @@ export type TrayAction =
   | { type: 'show' }
   | { type: 'toggle'; key: UiPrefKey }
   | { type: 'mute'; sessionId: string; muted: boolean }
+  | { type: 'deleteRecordings' }
   | { type: 'quit' }
 
 export type TrayItem =
@@ -77,8 +80,9 @@ const TOGGLES: ReadonlyArray<readonly [UiPrefKey, string]> = [
 ]
 
 /**
- * The "Office" section toggles (office-life US-007), Sound only while `soundVisible`. With macOS
- * Reduce motion on, the Ambient life label says it is paused; the item still toggles the pref.
+ * The "Office" section toggles (office-life US-007), Sound only while `soundVisible`, then Record
+ * sessions (replay US-005). With macOS Reduce motion on, the Ambient life label says it is
+ * paused; the item still toggles the pref.
  */
 export function officeToggles(
   reducedMotion: boolean,
@@ -89,6 +93,7 @@ export function officeToggles(
     ['dayNight', TRAY_LABELS.dayNight]
   ]
   if (soundVisible) toggles.push(['sound', TRAY_LABELS.sound])
+  toggles.push(['recordSessions', TRAY_LABELS.recordSessions])
   return toggles
 }
 
@@ -175,6 +180,13 @@ export function trayModel(
       action: { type: 'toggle', key }
     })
   }
+  // replay US-005: main asks for confirmation before anything is deleted.
+  items.push({
+    type: 'item',
+    label: TRAY_LABELS.deleteRecordings,
+    enabled: true,
+    action: { type: 'deleteRecordings' }
+  })
   items.push({ type: 'separator' })
   items.push({ type: 'item', label: TRAY_LABELS.quit, enabled: true, action: { type: 'quit' } })
   const count = attention.totals.waiting

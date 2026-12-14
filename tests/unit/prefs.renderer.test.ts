@@ -10,7 +10,8 @@ const prefs = (hideTargets: boolean): UiPrefs => ({
   hideTargets,
   ambientLife: true,
   dayNight: true,
-  sound: false
+  sound: false,
+  recordSessions: true
 })
 
 describe('targetsHidden', () => {

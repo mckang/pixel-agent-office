@@ -15,6 +15,7 @@ import {
   type ProjectOption,
   type ProjectChooseResult,
   type ProjectTrustResult,
+  type RecordingsDeleteResult,
   type RunDecideResult,
   type RunStopResult,
   type RunStartResult,
@@ -176,6 +177,9 @@ const api: PixelOfficeApi = {
       requestId: request?.requestId,
       decision: request?.decision
     }) as Promise<RunDecideResult>,
+  // No argument: main asks for confirmation in its own dialog (replay US-005).
+  deleteRecordings: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.recordingsDelete) as Promise<RecordingsDeleteResult>,
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

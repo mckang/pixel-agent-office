@@ -4,6 +4,7 @@ import {
   IPC_CHANNELS,
   type IngestEvent,
   type OfficeState,
+  type RecordingsDeleteResult,
   type ServerStatus
 } from '../shared/types'
 import { EVENT_BUFFER_SIZE } from './eventBuffer'
@@ -73,6 +74,13 @@ export interface IpcOptions {
      */
     approvals?: Pick<Approvals, 'decide' | 'pendingFor' | 'onChange'>
   }
+  /**
+   * Recordings (replay US-005): `pixel:recordings-delete` takes no renderer arguments; main asks
+   * for confirmation in a native dialog on the requesting window, then deletes.
+   */
+  recordings?: {
+    deleteAll: (sender: WebContents) => Promise<RecordingsDeleteResult>
+  }
 }
 
 export interface IpcPushes {
@@ -98,7 +106,8 @@ export function registerIpc({
   prefs,
   mutes,
   tenx,
-  runs
+  runs,
+  recordings
 }: IpcOptions): IpcPushes {
   /**
    * Invoke handler that only answers the app's own page. `onTrusted` runs first, with the sender,
@@ -172,6 +181,10 @@ export function registerIpc({
         handleDecideRequest(request, { approvals })
       )
     }
+  }
+  if (recordings) {
+    // US-005: no arguments; the confirmation happens in main, never in the renderer.
+    handleTrustedFrom(IPC_CHANNELS.recordingsDelete, (sender) => recordings.deleteAll(sender))
   }
   const runsSource: RunsSnapshotSource | undefined = runs && {
     list: () => {

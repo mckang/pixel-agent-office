@@ -72,6 +72,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'chooseProject',
       // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
       'decideRun',
+      // replay US-005: Delete All Recordings (no argument; main's confirm dialog).
+      'deleteRecordings',
       'dismissTokenNotice',
       'getHooksStatus',
       'getIngestStats',

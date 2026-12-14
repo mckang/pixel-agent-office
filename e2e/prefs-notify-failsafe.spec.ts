@@ -190,6 +190,8 @@ test('AC1: a corrupt preferences.json starts with Hide targets on (first paint, 
 
   // Tray and drawer show it checked.
   await expect.poll(async () => (await trayItem(app, 'Hide targets'))?.checked).toBe(true)
+  // replay US-005 T2: recording fails closed too.
+  expect((await trayItem(app, 'Record sessions'))?.checked).toBe(false)
   await openDrawer(window)
   const box = window.getByTestId('setting-hide-targets')
   await expect(box).toBeChecked()
@@ -208,7 +210,7 @@ test('AC1: a corrupt preferences.json starts with Hide targets on (first paint, 
   const prefsLines = logLines(userDataDir).filter((l) => l.includes('"scope":"prefs"'))
   expect(prefsLines).toHaveLength(1)
   expect(prefsLines[0]).toContain(
-    '"msg":"preferences file is not valid JSON; using defaults, Hide targets on"'
+    '"msg":"preferences file is not valid JSON; using defaults, Hide targets on, recording off"'
   )
   expect(prefsLines[0]).not.toContain('SECRET')
   expect(readFileSync(join(userDataDir, 'preferences.json'), 'utf8')).toBe(corrupt)
@@ -233,7 +235,9 @@ test('AC1: a corrupt preferences.json starts with Hide targets on (first paint, 
     hideTargets: false,
     ambientLife: true,
     dayNight: true,
-    sound: false
+    sound: false,
+    // replay US-005 T2: the refused file also turned recording off; the write keeps that choice.
+    recordSessions: false
   })
   expect(statSync(join(userDataDir, 'preferences.json')).mode & 0o777).toBe(0o600)
   expect(errors).toEqual([])
@@ -242,6 +246,7 @@ test('AC1: a corrupt preferences.json starts with Hide targets on (first paint, 
 test('AC1: no preferences.json (first run) keeps Hide targets off and logs no prefs line', async () => {
   const { app, window, userDataDir } = await start()
   await expect.poll(async () => (await trayItem(app, 'Hide targets'))?.checked).toBe(false)
+  expect((await trayItem(app, 'Record sessions'))?.checked).toBe(true)
   await openDrawer(window)
   await expect(window.getByTestId('setting-hide-targets')).not.toBeChecked()
   expect(logLines(userDataDir).filter((l) => l.includes('"scope":"prefs"'))).toEqual([])

@@ -145,6 +145,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'chooseProject',
     // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
     'decideRun',
+    // replay US-005: Delete All Recordings (trusted IPC, no argument; main's native confirm).
+    'deleteRecordings',
     'dismissTokenNotice',
     'getHooksStatus',
     'getIngestStats',
@@ -319,7 +321,9 @@ test('menu bar icon in the packaged app: tray created, preferences written 0600,
     // office-life US-007: ambience and day/night on, sound off by default.
     ambientLife: true,
     dayNight: true,
-    sound: false
+    sound: false,
+    // replay US-005: recording on by default.
+    recordSessions: true
   })
   const file = join(app.userDataDir, 'preferences.json')
   expect(statSync(file).mode & 0o777).toBe(0o600)

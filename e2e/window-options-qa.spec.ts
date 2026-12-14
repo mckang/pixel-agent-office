@@ -177,7 +177,7 @@ test('QA: bounds written only after a settled move and on quit, file 0600, never
     off()
     return { keys: Object.keys(got).sort(), tries, pushed }
   }, API_NAME)
-  // office-life US-007 added ambientLife / dayNight / sound.
+  // office-life US-007 added ambientLife / dayNight / sound; replay US-005 recordSessions.
   const BOOLEAN_KEYS = [
     'alwaysOnTop',
     'ambientLife',
@@ -185,6 +185,7 @@ test('QA: bounds written only after a settled move and on quit, file 0600, never
     'dayNight',
     'hideTargets',
     'notifications',
+    'recordSessions',
     'sound'
   ]
   expect(ipc.keys).toEqual(BOOLEAN_KEYS)

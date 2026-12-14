@@ -140,7 +140,10 @@ test('AC1/AC2: toggles with defaults; a change reaches the renderer within 1 s, 
     .poll(async () => officeSection(await tray(app)))
     .toEqual([
       { label: lifeLabel, enabled: true, checked: true },
-      { label: 'Day/night', enabled: true, checked: true }
+      { label: 'Day/night', enabled: true, checked: true },
+      // replay US-005: Record sessions (default on) and Delete all recordings… follow.
+      { label: 'Record sessions', enabled: true, checked: true },
+      { label: 'Delete all recordings…', enabled: true }
     ])
   expect((await tray(app))!.labels).not.toContain('Sound')
   expect((await tray(app))!.items.find((i) => i.label === 'Office')).toEqual({
@@ -170,7 +173,10 @@ test('AC1/AC2: toggles with defaults; a change reaches the renderer within 1 s, 
     .poll(async () => officeSection(await tray(app)))
     .toEqual([
       { label: lifeLabel, enabled: true, checked: false },
-      { label: 'Day/night', enabled: true, checked: false }
+      { label: 'Day/night', enabled: true, checked: false },
+      // replay US-005: Record sessions (default on) and Delete all recordings… follow.
+      { label: 'Record sessions', enabled: true, checked: true },
+      { label: 'Delete all recordings…', enabled: true }
     ])
   expect(await appMenuItems(app, MENU_IDS)).toEqual({
     'ambient-life': { label: appLifeLabel, checked: false, type: 'checkbox' },
@@ -207,7 +213,10 @@ test('AC1/AC2: toggles with defaults; a change reaches the renderer within 1 s, 
     .poll(async () => officeSection(await tray(again.app)))
     .toEqual([
       { label: lifeLabel, enabled: true, checked: false },
-      { label: 'Day/night', enabled: true, checked: false }
+      { label: 'Day/night', enabled: true, checked: false },
+      // replay US-005: Record sessions (default on) and Delete all recordings… follow.
+      { label: 'Record sessions', enabled: true, checked: true },
+      { label: 'Delete all recordings…', enabled: true }
     ])
   expect(await appMenuItems(again.app, MENU_IDS)).toMatchObject({
     'ambient-life': { checked: false },

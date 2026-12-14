@@ -6,7 +6,7 @@
 // slow, blocked or failing disk never touches the ingest path. Any I/O error turns recording off
 // for the rest of the run with one fixed warn line (no path, no event data).
 import { constants } from 'node:fs'
-import { lstat, mkdir, open, chmod } from 'node:fs/promises'
+import { lstat, mkdir, open, chmod, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { IngestEvent } from '../../shared/types'
 import type { Logger } from '../logger'
@@ -51,6 +51,12 @@ export interface DayHandle {
   size: number
   write(data: Buffer): Promise<void>
   close(): Promise<void>
+  /**
+   * Closes the handle and removes the file if it is still empty, a regular file of ours with one
+   * link, and still the file at its path. Used for a batch abandoned while its open was pending
+   * (replay US-005): its O_CREAT may have re-created a day file just deleted. Optional (test stubs).
+   */
+  discard?(): Promise<void>
 }
 
 /** File system seam (tests stub it to hang or fail). */
@@ -101,7 +107,25 @@ export function createRecordingIo(uid: number = process.getuid?.() ?? -1): Recor
             offset += bytesWritten
           }
         },
-        close: () => handle.close()
+        close: () => handle.close(),
+        async discard() {
+          try {
+            const stat = await handle.stat()
+            if (!stat.isFile() || stat.uid !== uid || stat.nlink !== 1 || stat.size !== 0) return
+            // Same checks as the delete pass, plus: the name still points at this very file.
+            const named = await lstat(path)
+            if (
+              named.isFile() &&
+              named.uid === uid &&
+              named.dev === stat.dev &&
+              named.ino === stat.ino
+            ) {
+              await unlink(path)
+            }
+          } finally {
+            await handle.close()
+          }
+        }
       }
     }
   }
@@ -146,6 +170,13 @@ export interface RecordingWriter {
   disable(reason: string): void
   /** Flushes and closes the open file; logs dropped records. Never rejects. */
   close(timeoutMs?: number): Promise<void>
+  /**
+   * Drops everything not yet written, at once: stops the timer, empties the queue, makes an
+   * in-flight batch stop before its next write (its errors no longer turn recording off), waits
+   * for it (bounded) and closes the open day file. Clears the daily-cap pause (the files may be
+   * about to go, replay US-005). A writer turned off by an error stays off. Never rejects.
+   */
+  reset(timeoutMs?: number): Promise<void>
   readonly enabled: boolean
   /** The day whose file is open, if any. */
   readonly currentDay: string | undefined
@@ -166,6 +197,8 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
 
   let enabled = true
   let closed = false
+  /** Bumped by `reset()`: a batch started under an older generation stops and is discarded. */
+  let generation = 0
   let queue: ReplayRecord[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   let flushing: Promise<void> | undefined
@@ -209,25 +242,29 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
     timer.unref?.()
   }
 
-  const handleFor = async (day: string): Promise<{ handle: DayHandle; lead: boolean }> => {
-    if (current?.day === day) return current
+  type OpenDay = { day: string; handle: DayHandle; lead: boolean }
+  /** The open file for `day`; `opened` when this call opened it (and may have created it). */
+  const handleFor = async (day: string): Promise<{ target: OpenDay; opened: boolean }> => {
+    if (current?.day === day) return { target: current, opened: false }
     await closeCurrent()
     const handle = await io.openDay(join(options.dir, dayFileName(day)))
     // An existing file may end in a torn line (crash mid-write): start on a fresh line. The
     // reader skips the empty line this may leave.
     current = { day, handle, lead: handle.size > 0 }
-    return current
+    return { target: current, opened: true }
   }
 
-  const writeBatch = async (batch: ReplayRecord[]): Promise<void> => {
+  const writeBatch = async (batch: ReplayRecord[], gen: number): Promise<void> => {
+    const live = (): boolean => enabled && gen === generation
     if (!dirReady) {
       await io.ensureDir(options.dir)
-      dirReady = true
+      // A check finished for an older generation does not count: reset() asked for a new one.
+      if (gen === generation) dirReady = true
     }
-    // Recording may have been turned off while the dir check was pending.
-    if (!enabled) return
+    // Recording may have been turned off (or reset) while the dir check was pending.
+    if (!live()) return
     let i = 0
-    while (i < batch.length && enabled) {
+    while (i < batch.length && live()) {
       const day = dayOf(batch[i]!.t)
       let end = i
       while (end < batch.length && dayOf(batch[end]!.t) === day) end++
@@ -237,10 +274,16 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         stats.capped += group.length
         continue
       }
-      const target = await handleFor(day)
-      if (!enabled) {
-        // Turned off while the open was pending: drop the batch and release the new handle.
-        await closeCurrent()
+      const { target, opened } = await handleFor(day)
+      if (!live()) {
+        // Turned off or reset while the open was pending: drop the batch, release the handle.
+        // An empty file this open created (O_CREAT, maybe right after "Delete all") goes too.
+        if (opened && target.handle.size === 0 && target.handle.discard) {
+          if (current?.handle === target.handle) current = undefined
+          await target.handle.discard().catch(() => {})
+        } else {
+          await closeCurrent()
+        }
         return
       }
       const prefix = target.lead ? '\n' : ''
@@ -275,8 +318,12 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
     if (!enabled || queue.length === 0) return Promise.resolve()
     const batch = queue
     queue = []
-    flushing = writeBatch(batch)
-      .catch((error: unknown) => disable(reasonOf(error)))
+    const gen = generation
+    flushing = writeBatch(batch, gen)
+      // A batch abandoned by `reset()` may fail on its closed handle: that is not a disk error.
+      .catch((error: unknown) => {
+        if (gen === generation) disable(reasonOf(error))
+      })
       .finally(() => {
         flushing = undefined
         if (queue.length >= batchMax) schedule(0)
@@ -323,6 +370,28 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       clearTimeout(guard)
       if (stats.dropped > 0) logger.info(DROPPED_MESSAGE, { dropped: stats.dropped })
     },
+    async reset(timeoutMs = 1000) {
+      // Synchronous part first: nothing queued now is ever written, whatever happens next.
+      generation++
+      queue = []
+      clearTimer()
+      pausedDay = undefined
+      // The store dir is checked again before the next write.
+      dirReady = false
+      const done = (async () => {
+        if (flushing) await flushing
+        await closeCurrent()
+      })()
+      let guard: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          guard = setTimeout(resolve, timeoutMs)
+          guard.unref?.()
+        })
+      ])
+      clearTimeout(guard)
+    },
     get enabled() {
       return enabled
     },
@@ -345,7 +414,10 @@ export interface RecorderOptions {
   /** The store dir (`<userData>/recordings`). */
   dir: string
   logger: Logger
-  /** Recording on/off (pref `recordSessions` from US-005; default: always on). */
+  /**
+   * Recording on/off (pref `recordSessions`, US-005; default: always on). Read for every event;
+   * when it turns off, call `reset()` so records already queued are dropped too.
+   */
   enabled?: () => boolean
   io?: RecordingIo
   flushMs?: number
@@ -368,6 +440,11 @@ export interface Recorder {
   prune(): Promise<void>
   /** Quit: stops the timer, flushes and closes. Never rejects. */
   stop(): Promise<void>
+  /**
+   * Drops everything queued or in flight and closes the day file (`writer.reset()`): recording
+   * turned off, or all recordings about to be deleted (replay US-005). Never rejects.
+   */
+  reset(): Promise<void>
   readonly writer: RecordingWriter
 }
 
@@ -430,6 +507,7 @@ export function createRecorder(options: RecorderOptions): Recorder {
       stopRetention()
       await writer.close()
     },
+    reset: () => writer.reset(),
     writer
   }
 }
