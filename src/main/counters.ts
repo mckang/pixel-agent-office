@@ -2,6 +2,7 @@
 // Shown in the debug view over a trusted IPC channel; never served on the unauthenticated
 // `/health` (it would tell any local process how much Claude Code traffic there is).
 import type { IngestStats, TransportCounters } from '../shared/types'
+import { PERMISSION_PATH } from './runs/settings'
 
 export type Transport = 'tcp' | 'socket'
 
@@ -14,7 +15,10 @@ export interface ResponseInfo {
 }
 
 export interface IngestCounters {
-  /** Counts one response: 202 → accepted, `/health` 200 → ignored, anything else → rejected. */
+  /**
+   * Counts one response: 202 → accepted, `/health` 200 and every `/runs/permission` response →
+   * ignored, anything else → rejected.
+   */
   record: (info: ResponseInfo) => void
   /** A plain copy (safe to send over IPC). */
   snapshot: () => IngestStats
@@ -36,6 +40,9 @@ export function createIngestCounters(options: { now?: () => number } = {}): Inge
   function record({ transport, path, status }: ResponseInfo): void {
     const entry = counters[transport]
     if (!entry) return
+    // Approvals of app-started runs are not ingest traffic (SRE CC-SRE-1): an answered approval
+    // is a 200 and its refusals are logged by main (`permission request refused`).
+    if (path === PERMISSION_PATH) return
     if (status === ACCEPTED_STATUS) {
       entry.accepted++
       entry.lastEventAt = now()

@@ -59,6 +59,12 @@ export interface Label {
    */
   wait?: string
   waitX?: number
+  /**
+   * The session was started from the app (command-center US-001 AC2): a small "▶" plaque drawn
+   * at the label's left edge, before the project; `cue` is its box (device px).
+   */
+  appRun?: true
+  cue?: Box
 }
 
 /** Separator between the project and the wait age on a nameplate. */
@@ -74,6 +80,22 @@ export function waitSuffixes(wait: string): string[] {
   const out = [`${WAIT_SEPARATOR} ${wait}`, wait]
   if (stale) out.push('stale?', age)
   return out
+}
+
+/** Colour of the app-started run plaque on a nameplate (command-center US-001; untinted). */
+export const APP_RUN_CUE = '#8fd694'
+
+/**
+ * Height (device px, odd) of the app-run plaque for a nameplate font `size`; the plaque is a
+ * right-pointing stepped triangle, `appRunCueWidth` wide.
+ */
+export function appRunCueHeight(size: number): number {
+  const h = Math.max(5, Math.round(size * 0.7))
+  return h % 2 === 1 ? h : h + 1
+}
+
+export function appRunCueWidth(height: number): number {
+  return Math.ceil(height / 2)
 }
 
 /** Opacity of quiet sessions' characters and nameplates (glanceability design §3). */
@@ -115,14 +137,24 @@ export function layoutLabels(
   const originY = Math.round(view.top * view.dpr)
   const toX = (wx: number): number => originX + wx * view.scale
   const toY = (wy: number): number => originY + wy * view.scale
-  const maxText = Math.max(0, NAMEPLATE_MAX_WORLD_WIDTH * view.scale - 2 * padX)
+  const maxLabel = Math.max(0, NAMEPLATE_MAX_WORLD_WIDTH * view.scale - 2 * padX)
   const labels: Label[] = []
-  const space = measure(' ')
+  // Whole device px for every part of a label (glyph widths can be fractional): the room left for
+  // the project is computed with the same rounded widths the box is built from, so a label never
+  // ends past NAMEPLATE_MAX_WORLD_WIDTH (command-center QA F3).
+  const space = Math.ceil(measure(' '))
   // The project keeps at least a letter and the ellipsis next to the wait age, if it can.
   const minProject = measure(`M${ELLIPSIS}`)
 
+  const cueH = appRunCueHeight(size)
+  const cueW = appRunCueWidth(cueH)
+  const cueGap = space
   for (const plate of nameplates) {
     const name = sanitizeLabel(plate.text)
+    // App-started run (command-center US-001): the plaque takes room from the text, so the label
+    // never grows past NAMEPLATE_MAX_WORLD_WIDTH either.
+    const cueRoom = plate.appRun === true ? cueW + cueGap : 0
+    const maxText = Math.max(0, maxLabel - cueRoom)
     // Wait age (US-001): the longest form that leaves room for some of the project; else the
     // longest that fits alone (the project is dropped: the nameplate's place still tells which
     // cluster). The whole label never grows past NAMEPLATE_MAX_WORLD_WIDTH, so nameplates
@@ -131,19 +163,21 @@ export function layoutLabels(
     if (plate.wait) {
       const options = waitSuffixes(sanitizeLabel(plate.wait))
       wait =
-        options.find((o) => measure(o) + space + minProject <= maxText) ??
-        options.find((o) => measure(o) <= maxText) ??
+        options.find((o) => Math.ceil(measure(o)) + space + minProject <= maxText) ??
+        options.find((o) => Math.ceil(measure(o)) <= maxText) ??
         ''
     }
     const waitWidth = wait ? Math.ceil(measure(wait)) : 0
-    const room = wait ? maxText - waitWidth - space : maxText
+    const room = Math.floor(wait ? maxText - waitWidth - space : maxText)
     const text = room >= minProject || !wait ? truncateToWidth(name, room, measure) : ''
-    if (!text && !wait) continue
+    if (!text && !wait && !cueRoom) continue
     const textWidth = Math.ceil(measure(text))
-    const gap = text && wait ? Math.ceil(space) : 0
-    const w = textWidth + gap + waitWidth + 2 * padX
+    const gap = text && wait ? space : 0
+    const lead = text || wait ? cueRoom : cueW
+    const w = lead + textWidth + gap + waitWidth + 2 * padX
     const x = clamp(Math.round(toX(plate.x) - w / 2), 0, Math.max(0, view.width - w))
     const y = clamp(Math.round(toY(plate.y) - h / 2), 0, Math.max(0, view.height - h))
+    const textX = x + padX + lead
     labels.push({
       kind: 'nameplate',
       text,
@@ -151,11 +185,15 @@ export function layoutLabels(
       y,
       w,
       h,
-      textX: x + padX,
+      textX,
       textY: y + h / 2,
       sessionId: plate.sessionId,
       ...(plate.quiet === true && { quiet: true as const }),
-      ...(wait && { wait, waitX: x + padX + textWidth + gap })
+      ...(wait && { wait, waitX: textX + textWidth + gap }),
+      ...(cueRoom > 0 && {
+        appRun: true as const,
+        cue: { x: x + padX, y: Math.round(y + (h - cueH) / 2), w: cueW, h: cueH }
+      })
     })
   }
 
@@ -229,7 +267,7 @@ export function overlaySignature(
   const plates = nameplates
     .map(
       (p) =>
-        `${p.sessionId}\u0000${p.text}\u0000${p.x},${p.y}\u0000${p.quiet === true ? 1 : 0}\u0000${p.wait ?? ''}`
+        `${p.sessionId}\u0000${p.text}\u0000${p.x},${p.y}\u0000${p.quiet === true ? 1 : 0}\u0000${p.wait ?? ''}\u0000${p.appRun === true ? 1 : 0}`
     )
     .join('\u0001')
   return `${plates}\u0002${overflowText(overflow)}\u0002${boardTextSignature(board)}`
@@ -296,6 +334,15 @@ export function drawOverlay(
       for (let row = 0; row < tick.h; row++) {
         const inset = tick.h - 1 - row
         ctx.fillRect(tick.x + inset, tick.y + row, tick.w - 2 * inset, 1)
+      }
+    }
+    if (label.cue) {
+      // "▶" as a stepped triangle, one column pair per row: widest in the middle row.
+      const { x: cx, y: cy, w: cw, h: ch } = label.cue
+      ctx.fillStyle = APP_RUN_CUE
+      for (let row = 0; row < ch; row++) {
+        const width = Math.min(row + 1, ch - row, cw)
+        ctx.fillRect(cx, cy + row, width, 1)
       }
     }
     ctx.fillStyle = colours.text

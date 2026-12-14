@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type ElectronApplication, type Page } from '@playwright/test'
+import { PREFS_MAX_BYTES } from '../src/main/prefs'
 import type { PixelOfficeApi } from '../src/shared/types'
 import type { TrayProbe } from '../src/main/trayView'
 import {
@@ -227,12 +228,13 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
   const outside = join(viaLink, 'outside-target.json')
   writeFileSync(outside, JSON.stringify({ alwaysOnTop: true, notifications: false }))
   symlinkSync(outside, join(viaLink, 'preferences.json'))
-  // 4. Oversized + unknown keys
+  // 4. Oversized + unknown keys: one KiB over the current cap (PREFS_MAX_BYTES, raised to 96 KiB
+  // in command-center US-001 for the trusted-folder list and to 160 KiB in US-002 for the
+  // remembered folders; this case padded only 20 KB before).
   const big = makeUserDataDir()
-  writeFileSync(
-    join(big, 'preferences.json'),
-    JSON.stringify({ alwaysOnTop: true, pad: 'x'.repeat(20_000) })
-  )
+  const bigBody = JSON.stringify({ alwaysOnTop: true, pad: 'x'.repeat(PREFS_MAX_BYTES + 1024) })
+  expect(Buffer.byteLength(bigBody)).toBeGreaterThan(PREFS_MAX_BYTES)
+  writeFileSync(join(big, 'preferences.json'), bigBody)
 
   for (const [dir, warning] of [
     [badJson, 'not valid JSON'],

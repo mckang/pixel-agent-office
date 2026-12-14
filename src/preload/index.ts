@@ -12,6 +12,12 @@ import {
   type PerfApi,
   type PerfSnapshot,
   type PixelOfficeApi,
+  type ProjectOption,
+  type ProjectChooseResult,
+  type ProjectTrustResult,
+  type RunDecideResult,
+  type RunStopResult,
+  type RunStartResult,
   type SelectSessionRequest,
   type ServerStatus,
   type UiPrefs
@@ -147,6 +153,29 @@ const api: PixelOfficeApi = {
       selectSubscribers.delete(callback)
     }
   },
+  listProjects: () => ipcRenderer.invoke(IPC_CHANNELS.projectsList) as Promise<ProjectOption[]>,
+  startRun: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runsStart, {
+      projectKey: request?.projectKey,
+      task: request?.task
+    }) as Promise<RunStartResult>,
+  trustProject: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.projectsTrust, {
+      projectKey: request?.projectKey
+    }) as Promise<ProjectTrustResult>,
+  // No argument: the folder is chosen in main's native dialog, never named by the renderer.
+  chooseProject: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.projectsChoose) as Promise<ProjectChooseResult>,
+  stopRun: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runsStop, {
+      runId: request?.runId
+    }) as Promise<RunStopResult>,
+  decideRun: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.runsDecide, {
+      runId: request?.runId,
+      requestId: request?.requestId,
+      decision: request?.decision
+    }) as Promise<RunDecideResult>,
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

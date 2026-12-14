@@ -54,7 +54,7 @@ body,
   position: absolute;
   top: 0.5rem;
   right: 0.5rem;
-  z-index: 3;
+  z-index: 4;
   width: 2rem;
   height: 2rem;
   font: inherit;
@@ -70,12 +70,28 @@ body,
   background: #3a3a54;
 }
 
+/* command-center US-003 (QA F4): an approval card waits in the closed drawer. */
+.drawer-toggle-attention {
+  border-color: #ff9f1c;
+  color: #ff9f1c;
+}
+
+.drawer-toggle-badge {
+  position: absolute;
+  top: -0.25rem;
+  right: -0.25rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: #ff9f1c;
+}
+
 .drawer {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 2;
+  z-index: 3;
   width: min(48rem, 100%);
   box-sizing: border-box;
   display: flex;
@@ -755,6 +771,227 @@ body,
   list-style: none;
 }
 
+/* command-center US-001: run a task from the app (first section of the drawer). */
+.command-panel {
+  flex: 0 1 auto;
+  min-height: 5rem;
+  max-height: 50%;
+  overflow-y: auto;
+  border-top: 1px solid #34344a;
+  padding-top: 0.6rem;
+  font-size: 0.85rem;
+}
+
+.command-panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.command-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.command-project {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.command-project select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.15rem 0.3rem;
+}
+
+.command-choose {
+  flex: none;
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.15rem 0.5rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.command-choose:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-task-label {
+  opacity: 0.8;
+}
+
+.command-form textarea {
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.3rem 0.4rem;
+  resize: vertical;
+  min-height: 3rem;
+}
+
+.command-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.command-actions button {
+  font: inherit;
+  color: inherit;
+  background: #2f4a32;
+  border: 1px solid #5f8a62;
+  padding: 0.25rem 1rem;
+  cursor: pointer;
+}
+
+.command-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-hint {
+  opacity: 0.5;
+}
+
+.command-message {
+  margin: 0;
+  color: #f08a8a;
+}
+
+/* command-center ADR-011: one-time trust confirmation for a folder. */
+.command-trust {
+  margin-top: 0.5rem;
+  border: 1px solid #b89a4a;
+  background: #2b2718;
+  padding: 0.4rem 0.6rem;
+}
+
+.command-trust p {
+  margin: 0 0 0.35rem;
+}
+
+.command-trust-title {
+  font-weight: 600;
+}
+
+.command-trust-name {
+  overflow-wrap: anywhere;
+}
+
+.command-trust-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.command-trust-actions button {
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.25rem 0.8rem;
+  cursor: pointer;
+}
+
+.command-trust-actions button:first-child {
+  background: #4a3f1f;
+  border-color: #b89a4a;
+}
+
+.command-trust-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-runs {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.command-run {
+  border: 1px solid #34344a;
+  background: #222230;
+  padding: 0.3rem 0.5rem;
+}
+
+.command-run-head {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+}
+
+.command-run-project {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.command-run-starting .command-run-status,
+.command-run-running .command-run-status {
+  color: #e6c86e;
+}
+
+.command-run-done .command-run-status {
+  color: #8fd694;
+}
+
+.command-run-failed .command-run-status {
+  color: #f08a8a;
+}
+
+.command-run-stopped .command-run-status {
+  color: #b8b8b8;
+}
+
+.command-run-duration {
+  opacity: 0.6;
+}
+
+/* command-center US-004: Stop per live run, and the possibly-stuck hint. */
+.command-run-stop {
+  font: inherit;
+  color: inherit;
+  background: #4a2f2f;
+  border: 1px solid #8a5f5f;
+  padding: 0 0.6rem;
+  cursor: pointer;
+}
+
+.command-run-stop:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-run-stuck {
+  margin: 0.3rem 0 0;
+  color: #e6c86e;
+}
+
+.command-run-summary {
+  margin: 0.3rem 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow-y: auto;
+  opacity: 0.9;
+}
+
 /* glanceability US-007: window options in the drawer. */
 .window-settings {
   flex: 0 0 auto;
@@ -826,4 +1063,122 @@ body,
 
 .detail-panel-compact .detail-fields dd {
   min-width: 0;
+}
+
+/* command-center US-003: approval cards (on the run's character, or under its run row). */
+.approval-card {
+  box-sizing: border-box;
+  font-size: 0.8rem;
+  background: rgba(43, 39, 24, 0.97);
+  border: 1px solid #b89a4a;
+  padding: 0.4rem 0.6rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+/* Stacking (bottom → top): office, detail panel (1), office approval cards (2), drawer (3),
+   drawer toggle (4). A card is never under the detail panel, so closing or shrinking the panel can
+   never reveal an armed card under the cursor (sec CC-EPIC-L1); the drawer never coexists with
+   office cards (INT-4) and the toggle stays above everything. */
+.approval-card-office {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: min(18rem, calc(100% - 1rem));
+  box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.5);
+}
+
+.approval-card-panel {
+  margin-top: 0.35rem;
+}
+
+.approval-card p {
+  margin: 0 0 0.3rem;
+}
+
+.approval-title {
+  font-weight: 600;
+}
+
+.approval-project {
+  font-weight: 400;
+  color: #c8c8d8;
+}
+
+.approval-preview {
+  font-family: ui-monospace, Menlo, monospace;
+  background: rgba(0, 0, 0, 0.35);
+  padding: 0.2rem 0.35rem;
+  /* No scroll box: the whole (≤ 300 char) preview, its tail included, is always in view (sec L1). */
+  white-space: pre-wrap;
+}
+
+.approval-meta {
+  display: flex;
+  gap: 0.75rem;
+  color: #e6c86e;
+}
+
+.approval-actions {
+  position: relative;
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* Arm delay (sec CC-US003-M1): the buttons stay disabled while this bar fills. */
+.approval-arm {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -0.25rem;
+  height: 2px;
+  background: #e6c86e;
+  transform-origin: left center;
+  animation: approval-arm 500ms linear forwards;
+}
+
+@keyframes approval-arm {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .approval-arm {
+    animation: none;
+    transform: scaleX(1);
+    opacity: 0.6;
+  }
+}
+
+.approval-actions button {
+  font: inherit;
+  color: inherit;
+  background: #222230;
+  border: 1px solid #4a4a66;
+  padding: 0.25rem 0.9rem;
+  cursor: pointer;
+}
+
+.approval-actions button:focus-visible {
+  outline: 2px solid #e6c86e;
+  outline-offset: 1px;
+}
+
+.approval-actions .approval-allow {
+  background: #2d3d24;
+  border-color: #6f9a4a;
+}
+
+.approval-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.command-run-approval {
+  margin: 0.3rem 0 0;
+  color: #e6c86e;
 }

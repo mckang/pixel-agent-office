@@ -12,6 +12,7 @@ import type { EventBus } from './eventBus'
 import type { HooksService } from './hooks/service'
 import type { Logger } from './logger'
 import type { MuteStore } from './mutes'
+import type { ProjectList } from './projects'
 import { isUiPrefKey, uiPrefsOf, type PrefsStore } from './prefs'
 import { createPushGate, type PushGate } from './pushGate'
 import { isAllowedNavigation } from './security'
@@ -20,7 +21,14 @@ import {
   VISIBILITY_MISMATCH_MESSAGE,
   type VisibilityTrigger
 } from './windowVisibility'
-import { toSnapshot } from './state/snapshot'
+import {
+  handleStartRequest,
+  handleStopRequest,
+  handleTrustRequest,
+  type RunManager
+} from './runs/manager'
+import { handleDecideRequest, type Approvals } from './runs/approvals'
+import { toSnapshot, type RunsSnapshotSource } from './state/snapshot'
 import type { StateStore } from './state/store'
 import type { TenxBoardService } from './tenx/service'
 
@@ -46,6 +54,25 @@ export interface IpcOptions {
    * re-pushed like a mute change, and it polls only while an app window is visible.
    */
   tenx?: Pick<TenxBoardService, 'board' | 'onChange' | 'setVisible' | 'onPoll'>
+  /**
+   * App-started runs (command-center US-001): `pixel:runs-start` / `pixel:runs-stop` (US-004) /
+   * `pixel:projects-list` / `pixel:projects-trust` (ADR-011) / `pixel:projects-choose` (US-002);
+   * the runs ride in every snapshot (sessions flagged `appRun`) and a run change is re-pushed.
+   */
+  runs?: {
+    manager: Pick<RunManager, 'start' | 'stop' | 'list' | 'isAppRun' | 'onChange'>
+    projects: Pick<ProjectList, 'list' | 'resolve' | 'trust' | 'choose'>
+    /**
+     * US-002: shows the native folder dialog for the requesting window; resolves to the chosen
+     * absolute path or undefined (cancelled). Without it `pixel:projects-choose` is not served.
+     */
+    pickFolder?: (sender: WebContents) => Promise<string | undefined>
+    /**
+     * US-003: pending approvals ride in each run's view (`pending`), a change is re-pushed, and
+     * `pixel:runs-decide` answers one of them.
+     */
+    approvals?: Pick<Approvals, 'decide' | 'pendingFor' | 'onChange'>
+  }
 }
 
 export interface IpcPushes {
@@ -70,7 +97,8 @@ export function registerIpc({
   counters,
   prefs,
   mutes,
-  tenx
+  tenx,
+  runs
 }: IpcOptions): IpcPushes {
   /**
    * Invoke handler that only answers the app's own page. `onTrusted` runs first, with the sender,
@@ -82,13 +110,29 @@ export function registerIpc({
     onTrusted?: (sender: WebContents) => void
   ): void {
     ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
-      const url = event.senderFrame?.url
-      if (!url || !isAllowedNavigation(url, appUrl())) {
-        logger.warn('rejected IPC from untrusted sender', { channel })
-        throw new Error('forbidden sender')
-      }
+      checkSender(channel, event)
       onTrusted?.(event.sender)
       return handler(...args)
+    })
+  }
+
+  /** Throws unless the invoke comes from the app's own page. */
+  function checkSender(channel: string, event: IpcMainInvokeEvent): void {
+    const url = event.senderFrame?.url
+    if (!url || !isAllowedNavigation(url, appUrl())) {
+      logger.warn('rejected IPC from untrusted sender', { channel })
+      throw new Error('forbidden sender')
+    }
+  }
+
+  /** Like `handleTrusted`, for a handler that needs the sender and takes no renderer arguments. */
+  function handleTrustedFrom(
+    channel: string,
+    handler: (sender: WebContents) => Promise<unknown>
+  ): void {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent) => {
+      checkSender(channel, event)
+      return handler(event.sender)
     })
   }
 
@@ -100,8 +144,49 @@ export function registerIpc({
   handleTrusted(IPC_CHANNELS.hooksDismissTokenNotice, (...args) =>
     hooks.dismissTokenNotice(...args)
   )
+  if (runs) {
+    // The renderer gets keys and display names; the key is resolved to its folder here.
+    handleTrusted(IPC_CHANNELS.projectsList, () => runs.projects.list())
+    handleTrusted(IPC_CHANNELS.runsStart, (request) =>
+      handleStartRequest(request, { projects: runs.projects, manager: runs.manager })
+    )
+    // US-004: Stop; the run id is shape-checked, unknown / ended runs are no-ops.
+    handleTrusted(IPC_CHANNELS.runsStop, async (request) =>
+      handleStopRequest(request, { manager: runs.manager })
+    )
+    // ADR-011: the user's explicit "Trust & Run" for a listed key; main records the folder.
+    handleTrusted(IPC_CHANNELS.projectsTrust, (request) =>
+      handleTrustRequest(request, { projects: runs.projects })
+    )
+    // US-002: main's native folder dialog; the renderer sends nothing, gets a key + name back.
+    const pickFolder = runs.pickFolder
+    if (pickFolder) {
+      handleTrustedFrom(IPC_CHANNELS.projectsChoose, (sender) =>
+        runs.projects.choose(() => pickFolder(sender))
+      )
+    }
+    // US-003: the user's Allow / Deny, the only way a pending approval is allowed.
+    const approvals = runs.approvals
+    if (approvals) {
+      handleTrusted(IPC_CHANNELS.runsDecide, async (request) =>
+        handleDecideRequest(request, { approvals })
+      )
+    }
+  }
+  const runsSource: RunsSnapshotSource | undefined = runs && {
+    list: () => {
+      const views = runs.manager.list()
+      const approvals = runs.approvals
+      if (!approvals) return views
+      return views.map((view) => {
+        const pending = approvals.pendingFor(view.id)
+        return pending.length > 0 ? { ...view, pending } : view
+      })
+    },
+    isAppRun: (sessionId) => runs.manager.isAppRun(sessionId)
+  }
   const snapshotOf = (current: OfficeState): OfficeState =>
-    toSnapshot(current, mutes.isMuted, tenx?.board())
+    toSnapshot(current, mutes.isMuted, tenx?.board(), runsSource)
   // US-006 / OL-SRE-7: the renderer asks on show, so its window's real state is checked first; a
   // visible window the gate thought hidden gets its snapshot, replay and live pushes again.
   handleTrusted(
@@ -156,6 +241,10 @@ export function registerIpc({
   mutes.onChange(() => pushState(state.getState()))
   // Same for a 10x board change (file edited, project appeared / left).
   tenx?.onChange(() => pushState(state.getState()))
+  // And for a run change (started, running, session mapped, ended).
+  runs?.manager.onChange(() => pushState(state.getState()))
+  // And for an approval change (request arrived, answered, timed out, denied on stop).
+  runs?.approvals?.onChange(() => pushState(state.getState()))
   // A board poll tick re-checks too: a window hidden without a `hide` event stops polling (TX-3).
   tenx?.onPoll(() => windows.reconcileAll('poll'))
 

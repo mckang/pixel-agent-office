@@ -92,6 +92,34 @@ export interface PixelOfficeApi {
   readonly onPrefs: (callback: (prefs: UiPrefs) => void) => () => void
   /** Called when a tray (or notification) click asks to select a session; returns an unsubscribe. */
   readonly onSelectSession: (callback: (request: SelectSessionRequest) => void) => () => void
+  /**
+   * Recent project folders a run can start in (command-center US-001): opaque keys and display
+   * names only, never a path.
+   */
+  readonly listProjects: () => Promise<ProjectOption[]>
+  /** Starts `claude -p` in a listed project (command-center US-001); never throws for refusals. */
+  readonly startRun: (request: RunStartRequest) => Promise<RunStartResult>
+  /**
+   * Trusts a listed project folder for app runs after the user confirmed it (command-center
+   * ADR-011); main records it by real path + dev/ino. Never throws for refusals.
+   */
+  readonly trustProject: (request: ProjectTrustRequest) => Promise<ProjectTrustResult>
+  /**
+   * Opens the native folder dialog in main (command-center US-002). Takes no argument: main
+   * validates the chosen folder, remembers it and returns its key and display name (never a
+   * path), or a fixed refusal. Never throws for refusals.
+   */
+  readonly chooseProject: () => Promise<ProjectChooseResult>
+  /**
+   * Stops a live run (command-center US-004): its process group gets SIGTERM, then SIGKILL after
+   * 1.5 s. A no-op for an unknown or ended run; never throws for refusals.
+   */
+  readonly stopRun: (request: RunStopRequest) => Promise<RunStopResult>
+  /**
+   * Answers a pending approval of an app-started run (command-center US-003): Allow or Deny for
+   * one request id. A no-op for an unknown or already answered request; never throws for refusals.
+   */
+  readonly decideRun: (request: RunDecideRequest) => Promise<RunDecideResult>
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -311,6 +339,11 @@ export interface SessionState {
    * for this run (glanceability US-004). Main adds it from its runtime mute store.
    */
   muted?: true
+  /**
+   * Snapshot only (never set by the reducer): the session belongs to a run started from the app
+   * (command-center US-001 AC2, ADR-010 decision 5). Main adds it from its run registry.
+   */
+  appRun?: true
   /** Main agent under `MAIN_AGENT_ID`, subagents under their `agent_id`. */
   agents: Record<string, AgentState>
   /** When the last event of this session arrived. */
@@ -368,7 +401,160 @@ export interface OfficeState {
    * service (tenx-board US-001). Absent when no live session is in a 10x project.
    */
   tenx?: TenxBoard
+  /**
+   * Snapshot only (never set by the reducer): runs started from the app, oldest first
+   * (command-center US-001). Absent when there are none. No paths and no task text.
+   */
+  runs?: RunView[]
 }
+
+/** Longest task text a run accepts, in UTF-16 units (command-center design §1). */
+export const RUN_TASK_MAX_CHARS = 8_000
+
+/** Runs that may be live (starting or running) at once (ADR-010 decision 6). */
+export const MAX_CONCURRENT_RUNS = 2
+
+/** Lifecycle of an app-started run (ADR-010, design §3). */
+export type RunStatus = 'starting' | 'running' | 'done' | 'failed' | 'stopped'
+
+/** One app-started run as the renderer sees it (design §3). Display strings only. */
+export interface RunView {
+  /** Opaque run id (also `PIXEL_OFFICE_RUN_ID` in the run's environment). */
+  id: string
+  /** Basename of the run's folder (sanitised); never the path. */
+  projectName: string
+  status: RunStatus
+  /** Main clock, ms since the epoch. */
+  startedAt: number
+  endedAt?: number
+  /** Process exit code; absent while live, or when the process ended by a signal / never started. */
+  exitCode?: number
+  /** The final result text (sanitised, ≤ RUN_SUMMARY_MAX_CHARS) or a fixed message. */
+  summary?: string
+  /**
+   * Live run with no stream output and no hook event for RUN_IDLE_LIMIT_MINUTES (command-center
+   * US-004 AC3): possibly stuck. Never killed automatically; cleared by any output or event.
+   */
+  stuck?: true
+  /**
+   * Permission requests of this live run waiting for the user (command-center US-003), oldest
+   * first. Absent when there are none.
+   */
+  pending?: ApprovalView[]
+  /**
+   * The run's Claude Code session id once its stream-json `init` arrived (design §2): the
+   * approval card sits on that session's character. Absent before `init`.
+   */
+  sessionId?: string
+}
+
+/** One pending permission request of an app-started run, as its approval card shows it. */
+export interface ApprovalView {
+  /** Opaque id from main; `decideRun` names it. */
+  requestId: string
+  /** Tool name (sanitised, ≤ 64 chars). */
+  tool: string
+  /**
+   * One-line summary of the tool input, per tool (command / path / URL / pattern; Write and Edit
+   * path plus content head and tail; other tools `key: value` pairs), control and bidi characters
+   * removed, ≤ APPROVAL_PREVIEW_MAX_CHARS; a fixed "Input not shown — Deny if unsure" when nothing
+   * printable is left.
+   */
+  preview: string
+  /** Main clock (ms since the epoch) when the request is denied for lack of an answer. */
+  deadline: number
+}
+
+/** Longest tool input preview on an approval card (design §4). */
+export const APPROVAL_PREVIEW_MAX_CHARS = 300
+
+/** `decideRun` argument: the user's Allow or Deny for one pending request. */
+export interface RunDecideRequest {
+  runId: string
+  requestId: string
+  decision: 'allow' | 'deny'
+}
+
+/** `ok: false` when there was no such pending request (nothing was answered). */
+export interface RunDecideResult {
+  ok: boolean
+}
+
+/** Idle limit of a run before the panel suggests Stop (ADR-010 decision 6). */
+export const RUN_IDLE_LIMIT_MINUTES = 30
+
+/** `stopRun` argument: the id of a listed run (command-center US-004). */
+export interface RunStopRequest {
+  runId: string
+}
+
+/** `ok: false` when the run is unknown or already ended (nothing was signalled). */
+export interface RunStopResult {
+  ok: boolean
+}
+
+/** Longest result summary shown for a run (design §2). */
+export const RUN_SUMMARY_MAX_CHARS = 2_000
+
+/** A folder the user may start a run in: an opaque key and a display name (`~/…/name`). */
+export interface ProjectOption {
+  key: string
+  name: string
+}
+
+/** `startRun` argument: a key from `listProjects` and the task text. */
+export interface RunStartRequest {
+  projectKey: string
+  task: string
+}
+
+/** Why a run was refused (nothing was spawned). */
+export type RunStartError =
+  | 'invalid-task'
+  | 'task-nul'
+  | 'task-too-long'
+  | 'invalid-project'
+  | 'not-owned'
+  | 'needs-trust'
+  | 'busy'
+  | 'cli-not-found'
+  | 'cli-unsupported'
+  | 'cli-unreadable'
+  | 'spawn-failed'
+  | 'folder-changed'
+  | 'closing'
+
+export type RunStartResult =
+  { ok: true; runId: string } | { ok: false; error: RunStartError; message: string }
+
+/** `trustProject` argument: a key from `listProjects` (ADR-011). */
+export interface ProjectTrustRequest {
+  projectKey: string
+}
+
+export type ProjectTrustResult =
+  { ok: true } | { ok: false; error: 'invalid-project' | 'not-owned'; message: string }
+
+/** Why a chosen folder was not added (command-center US-002). */
+export type ProjectChooseRefusal =
+  | 'canceled'
+  | 'busy'
+  | 'unavailable'
+  | 'home'
+  | 'system'
+  | 'missing'
+  | 'not-directory'
+  | 'not-owned'
+  | 'unsupported'
+
+/** `chooseProject` result: the chosen folder's key and display name, or a fixed refusal. */
+export type ProjectChooseResult =
+  | { ok: true; key: string; name: string }
+  | { ok: false; reason: ProjectChooseRefusal; message: string }
+
+/** The confirmation shown before the first run in a folder (ADR-011 decision 2, verbatim). */
+export const PROJECT_TRUST_WARNING =
+  "Claude Code runs here without its usual trust prompt; this folder's Claude Code settings (allow rules, hooks, MCP servers) apply without asking. Trust this folder?"
 
 /** Key and id of the main agent in `SessionState.agents`. */
 export const MAIN_AGENT_ID = 'main'
@@ -451,7 +637,19 @@ export const IPC_CHANNELS = {
   /** main -> renderer: `UiPrefs` after a change (`prefs`) */
   prefs: 'pixel:prefs',
   /** main -> renderer: `SelectSessionRequest` after a tray/notification click (`ui:select`) */
-  uiSelect: 'pixel:ui-select'
+  uiSelect: 'pixel:ui-select',
+  /** renderer -> main (invoke, no arguments): returns `ProjectOption[]` (`projects:list`) */
+  projectsList: 'pixel:projects-list',
+  /** renderer -> main (invoke, `RunStartRequest`): returns `RunStartResult` (`runs:start`) */
+  runsStart: 'pixel:runs-start',
+  /** renderer -> main (invoke, `ProjectTrustRequest`): returns `ProjectTrustResult` (ADR-011) */
+  projectsTrust: 'pixel:projects-trust',
+  /** renderer -> main (invoke, no arguments): returns `ProjectChooseResult` (US-002) */
+  projectsChoose: 'pixel:projects-choose',
+  /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
+  runsStop: 'pixel:runs-stop',
+  /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */
+  runsDecide: 'pixel:runs-decide'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

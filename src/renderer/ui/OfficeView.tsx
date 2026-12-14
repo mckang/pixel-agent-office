@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type RefObject } from 'react'
-import type { OfficeState, RedrawStats } from '../../shared/types'
+import { MAIN_AGENT_ID, type OfficeState, type RedrawStats } from '../../shared/types'
 import { browserLoopHost, createLoop } from '../engine/loop'
 import {
   bubbleRequests,
@@ -29,6 +29,7 @@ import { redrawRatios } from '../engine/render/damage'
 import {
   characterKey,
   createWorld,
+  type Character,
   reconcile,
   setAmbient,
   setRoutineSpeed,
@@ -38,7 +39,8 @@ import {
   waitingClusters,
   worldParticles
 } from '../engine/sim'
-import { alignedWait, sessionCues, wakeAfter } from '../engine/cues'
+import { alignedWait, markerPosition, sessionCues, wakeAfter } from '../engine/cues'
+import { CHARACTER_HEIGHT, CHARACTER_WIDTH, POSE_OFFSET } from '../engine/characters'
 import { localMinutesOf, minuteOfDay } from '../engine/lighting'
 import { cssToWorld, fitViewport } from '../engine/viewport'
 import { hitBoard, hitTest } from '../engine/hit'
@@ -56,6 +58,9 @@ import {
 import { logAmbientDisabled } from '../engine/ambientFailure'
 import type { Sprite } from '../engine/sprites'
 import { attentionClock } from './clock'
+import { OfficeApprovalCards } from './ApprovalCard'
+import { approvalAnchors } from './approvalAnchors'
+import { waitingRunSessions, withRunApprovals, type CharacterAnchor } from './approvalModel'
 import { createAmbientSource } from './ambientSource'
 import {
   BOARD_TARGET_LABEL,
@@ -119,6 +124,11 @@ import {
  * view (re-applied on layout) and rows that would cover an approval cue are left out. US-003: a
  * click on the board while it shows rows (characters in front of it win) selects the board
  * (board detail panel); the keyboard list gains a "10x board" entry while there are projects.
+ * command-center US-003: a live app-started run with a pending approval puts its session in the
+ * existing approval cue (main agent's raised hand, marker, tint, wait age) unless the session
+ * already waits for one, and the screen position of that session's character is published to
+ * the approval anchors (only for those sessions, only when it changes) so its approval card
+ * stands on it.
  */
 export function OfficeView({
   obstacleRef,
@@ -168,6 +178,10 @@ export function OfficeView({
     /** E2E only (scene probe gate): the next draw throws, to check the loop survives it. */
     let failNextDraw = false
     let latest: OfficeState | undefined
+    /** Live runs waiting for an approval → when this renderer first saw them wait (cue age). */
+    const runWaitSeen = new Map<string, number>()
+    /** Sessions of runs waiting for an approval: their characters' positions are published. */
+    let anchoredSessions = new Set<string>()
     /** Whiteboard rows of the latest snapshot (undefined: blank board) and their world sprite. */
     let board: BoardModel | undefined
     let boardImage: Sprite | undefined
@@ -267,6 +281,38 @@ export function OfficeView({
       if (c) panelSide.set(panelSideFor(c.x))
     }
 
+    /** The character an approval card stands on: the session's main agent, else any agent. */
+    const anchorCharacter = (sessionId: string): Character | undefined => {
+      const main = scene.characters.get(characterKey(sessionId, MAIN_AGENT_ID))
+      if (main?.present) return main
+      for (const c of scene.characters.values()) {
+        if (c.present && c.sessionId === sessionId) return c
+      }
+      return undefined
+    }
+    const noAnchors: ReadonlyMap<string, CharacterAnchor> = new Map()
+    /** Screen positions (CSS px in the office) of the characters approval cards stand on. */
+    const publishAnchors = (): void => {
+      if (anchoredSessions.size === 0 || !view) {
+        approvalAnchors.set(noAnchors)
+        return
+      }
+      const k = view.scale / view.dpr
+      const next = new Map<string, CharacterAnchor>()
+      for (const sessionId of anchoredSessions) {
+        const c = anchorCharacter(sessionId)
+        if (!c) continue
+        const offset = POSE_OFFSET[c.pose] ?? { x: 0, y: 0 }
+        const top = Math.min(c.y + offset.y, markerPosition(c, 1).y)
+        next.set(sessionId, {
+          x: Math.round(view.left + (c.x + offset.x + CHARACTER_WIDTH / 2) * k),
+          top: Math.round(view.top + top * k),
+          bottom: Math.round(view.top + (c.y + offset.y + CHARACTER_HEIGHT) * k)
+        })
+      }
+      approvalAnchors.set(next)
+    }
+
     const draw = (): void => {
       if (failNextDraw) {
         failNextDraw = false
@@ -291,6 +337,7 @@ export function OfficeView({
         drawnVersion = scene.version
         worldStale = false
         syncPanelSide()
+        publishAnchors()
         // Bubbles follow their characters: redraw the overlay only when one moved or changed
         // (not on every sprite frame), so idle sleeping is unaffected.
         requests = bubbleRequests(scene.characters.values(), bubbleOptions)
@@ -406,6 +453,7 @@ export function OfficeView({
       overlayStale = true
       // The canvas may have been resized (which clears it): recompose and upload everything.
       renderer.fullRedraw()
+      publishAnchors()
       loop.markDirty()
     }
 
@@ -413,12 +461,15 @@ export function OfficeView({
       // Bring the simulation up to now first: a snapshot arriving during a sleep must not be
       // stepped through the time that passed before it (walkers would jump ahead).
       loop.catchUp()
-      latest = state
-      reconcile(scene, state)
+      // US-003: a run waiting for an approval shows the existing approval cue on its character.
+      latest = withRunApprovals(state, runWaitSeen, wallNow())
+      anchoredSessions = waitingRunSessions(state.runs)
+      reconcile(scene, latest)
+      publishAnchors()
       applyBoard(state)
       // Any new event undims its session at once.
       refreshAttention(wallNow())
-      publishTargets(state)
+      publishTargets(latest)
       world.dataset['characters'] = String(scene.characters.size)
       world.dataset['overflow'] = String(scene.overflow)
       overlayStale = true
@@ -670,6 +721,7 @@ export function OfficeView({
       window.removeEventListener('focus', syncFocus)
       window.removeEventListener('blur', syncFocus)
       dprQuery?.removeEventListener('change', onDprChange)
+      approvalAnchors.set(new Map())
     }
   }, [obstacleRef])
 
@@ -724,6 +776,8 @@ export function OfficeView({
           </li>
         )}
       </ul>
+      {/* command-center US-003: approval cards standing on their runs' characters. */}
+      <OfficeApprovalCards />
     </div>
   )
 }

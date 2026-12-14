@@ -3,6 +3,7 @@
 // Everything here is off in a packaged build run normally: it only turns on when the build is
 // unpackaged (`npm run dev`, E2E on `out/`) or when `PIXEL_OFFICE_USER_DATA` isolates the run
 // (packaged smoke tests), and then only when the matching variable is exactly "1".
+import { readFile } from 'node:fs/promises'
 import type { Env } from '../config'
 
 /** `1` → main feeds the scripted demo scenario; the renderer also exposes `perf`. */
@@ -57,4 +58,95 @@ export function instrumentArg(instrumentation: Instrumentation): string | undefi
     parts.push(`time=${instrumentation.localTime}`)
   }
   return parts.length > 0 ? parts.join(',') : undefined
+}
+
+/**
+ * Absolute path of a stand-in `claude` for E2E (command-center US-001: `tests/fixtures/
+ * fake-claude.mjs`), used instead of CLI discovery. Stricter than the other switches: only in an
+ * unpackaged build with the scene probe on, so a packaged app can never be pointed at another
+ * executable this way.
+ */
+export const TEST_CLAUDE_ENV = 'PIXEL_OFFICE_TEST_CLAUDE'
+
+/** `TEST_CLAUDE_ENV` when it applies (see there), else undefined. */
+export function testClaudePathFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): string | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const path = env[TEST_CLAUDE_ENV]?.trim() ?? ''
+  return path.startsWith('/') ? path : undefined
+}
+
+/**
+ * Idle limit (ms) of app-started runs for E2E (command-center US-004 AC3: the `stuck` flag after
+ * 30 min), so a test sees the flag in seconds. Same gate as TEST_CLAUDE_ENV: unpackaged with the
+ * scene probe on only; a packaged app always uses the 30 min default.
+ */
+export const TEST_RUN_IDLE_ENV = 'PIXEL_OFFICE_TEST_RUN_IDLE_MS'
+
+/** `TEST_RUN_IDLE_ENV` as whole ms (100 – 3 600 000) when it applies, else undefined. */
+export function testRunIdleMsFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): number | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const text = env[TEST_RUN_IDLE_ENV]?.trim() ?? ''
+  if (!/^\d{3,7}$/.test(text)) return undefined
+  const ms = Number(text)
+  return ms >= 100 && ms <= 3_600_000 ? ms : undefined
+}
+
+/**
+ * Approval timeout (ms) of app-started runs for E2E (command-center US-003 AC3: deny after 5 min),
+ * so a test sees the timeout denial in seconds. Same gate as TEST_CLAUDE_ENV: unpackaged with the
+ * scene probe on only; a packaged app always uses the 5 min default.
+ */
+export const TEST_APPROVAL_TIMEOUT_ENV = 'PIXEL_OFFICE_TEST_APPROVAL_TIMEOUT_MS'
+
+/** `TEST_APPROVAL_TIMEOUT_ENV` as whole ms (100 – 3 600 000) when it applies, else undefined. */
+export function testApprovalTimeoutMsFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): number | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const text = env[TEST_APPROVAL_TIMEOUT_ENV]?.trim() ?? ''
+  if (!/^\d{3,7}$/.test(text)) return undefined
+  const ms = Number(text)
+  return ms >= 100 && ms <= 3_600_000 ? ms : undefined
+}
+
+/**
+ * Absolute path of a stub file that stands in for the native folder dialog in E2E
+ * (command-center US-002). Same gate as TEST_CLAUDE_ENV: unpackaged with the scene probe on only;
+ * a packaged app always shows the real dialog. Each "Choose folder…" reads the file anew: its
+ * first line is the chosen path; empty or `cancel` → cancelled; `fail` → the dialog failed.
+ */
+export const TEST_FOLDER_DIALOG_ENV = 'PIXEL_OFFICE_TEST_FOLDER_DIALOG'
+
+/** `TEST_FOLDER_DIALOG_ENV` when it applies (see there), else undefined. */
+export function testFolderDialogFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>
+): string | undefined {
+  if (isPackaged || !instrumentation.scene) return undefined
+  const path = env[TEST_FOLDER_DIALOG_ENV]?.trim() ?? ''
+  return path.startsWith('/') ? path : undefined
+}
+
+/** Longest stub file read (one path). */
+const TEST_FOLDER_DIALOG_MAX_BYTES = 4096
+
+/** The folder picker backed by the stub file (see TEST_FOLDER_DIALOG_ENV). */
+export function testFolderPicker(file: string): () => Promise<string | undefined> {
+  return async () => {
+    const text = (await readFile(file, 'utf8')).slice(0, TEST_FOLDER_DIALOG_MAX_BYTES)
+    const line = (text.split('\n')[0] ?? '').trim()
+    if (line === 'fail') throw new Error('test folder dialog failed')
+    return line === '' || line === 'cancel' ? undefined : line
+  }
 }

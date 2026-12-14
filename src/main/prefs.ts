@@ -1,6 +1,7 @@
 // UI preferences (glanceability US-003, ADR-004 §4): `<userData>/preferences.json`, validated on
 // load (unknown keys dropped, a bad file → defaults + a warning), written atomically (temp file +
-// rename) with mode 0600. Booleans and window bounds only. Electron-free: the dir is injected.
+// rename) with mode 0600. Booleans, window bounds and (command-center ADR-011 / US-002) bounded
+// lists of trusted and remembered run folders only. Electron-free: the dir is injected.
 // A file that exists but is refused turns Hide targets on for the run (fail closed, maintenance
 // US-004 / GL-SRE-4), as does a present but non-boolean `hideTargets` value in a valid file;
 // only a missing file means a first run with the plain defaults.
@@ -24,8 +25,20 @@ import { readBoundedFile, type BoundedRead } from './tenx/read'
 
 export const PREFS_FILE_NAME = 'preferences.json'
 const PREFS_FILE_MODE = 0o600
-/** A preferences file larger than this is not read (it holds a few booleans and two rects). */
-export const PREFS_MAX_BYTES = 16 * 1024
+/**
+ * A preferences file larger than this is not read. It holds a few booleans, two rects, at most
+ * TRUSTED_FOLDERS_MAX trusted folders (command-center ADR-011) and REMEMBERED_FOLDERS_MAX
+ * remembered folders (US-002), each path ≤ TRUSTED_PATH_MAX_CHARS UTF-16 units and UTF-8 bytes.
+ * JSON escaping at most doubles a path (`"` / `\`; control characters are refused), so the
+ * worst case, pretty-printed, is 70 × (2 × 1024 + ~120) ≈ 152 KB: below this.
+ */
+export const PREFS_MAX_BYTES = 160 * 1024
+/** Trusted run folders remembered (command-center ADR-011 decision 2). */
+export const TRUSTED_FOLDERS_MAX = 50
+/** Folders chosen in the folder dialog, remembered most recent first (command-center US-002). */
+export const REMEMBERED_FOLDERS_MAX = 20
+/** Longest stored folder path, in UTF-16 units and in UTF-8 bytes (macOS PATH_MAX). */
+export const TRUSTED_PATH_MAX_CHARS = 1024
 /** Bounds coordinates / sizes outside ±this are refused (no display is that large). */
 const BOUNDS_LIMIT = 100_000
 
@@ -36,10 +49,33 @@ export interface Bounds {
   height: number
 }
 
-/** Everything stored in the file. `bounds` / `normalBounds` are main-only (US-007). */
+/**
+ * A folder the user trusted for app runs (command-center ADR-011): its real path plus the
+ * device and inode it had then, so a replaced folder is not trusted. Main-only, never sent to
+ * the renderer.
+ */
+export interface TrustedFolder {
+  path: string
+  dev: number
+  ino: number
+}
+
+/**
+ * A folder the user chose in the folder dialog (command-center US-002): real path plus device
+ * and inode, so a replaced folder is dropped instead of offered. Main-only.
+ */
+export type RememberedFolder = TrustedFolder
+
+/**
+ * Everything stored in the file. `bounds` / `normalBounds` (US-007), `commandTrusted`
+ * (command-center ADR-011) and `commandProjects` (US-002) are main-only.
+ */
 export interface Prefs extends UiPrefs {
   bounds?: Bounds
   normalBounds?: Bounds
+  commandTrusted?: TrustedFolder[]
+  /** Most recent first. */
+  commandProjects?: RememberedFolder[]
 }
 
 export type PrefKey = keyof Prefs
@@ -76,6 +112,56 @@ export function validBounds(value: unknown): Bounds | undefined {
   return { x, y, width, height }
 }
 
+const isCount = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+
+/**
+ * Whether `path` can be stored as a trusted / remembered folder: absolute, no control characters
+ * (a newline is legal in a macOS folder name but never stored), ≤ TRUSTED_PATH_MAX_CHARS UTF-16
+ * units and UTF-8 bytes.
+ */
+export function storablePath(path: unknown): path is string {
+  return (
+    typeof path === 'string' &&
+    path.startsWith('/') &&
+    path.length <= TRUSTED_PATH_MAX_CHARS &&
+    Buffer.byteLength(path) <= TRUSTED_PATH_MAX_CHARS &&
+    !/\p{Cc}/u.test(path)
+  )
+}
+
+/** A copy of `entry` when it is a valid stored folder, else undefined. */
+function validFolder(entry: unknown): TrustedFolder | undefined {
+  if (!isRecord(entry)) return undefined
+  const { path, dev, ino } = entry
+  if (!storablePath(path) || !isCount(dev) || !isCount(ino)) return undefined
+  return { path, dev, ino }
+}
+
+/** Valid entries of `entries`, in order. */
+const validFolders = (entries: unknown[]): TrustedFolder[] =>
+  entries.map(validFolder).filter((entry): entry is TrustedFolder => entry !== undefined)
+
+/**
+ * A copy of `value` when it is a valid trusted-folder list (absolute paths without control
+ * characters, ≤ TRUSTED_PATH_MAX_CHARS units and bytes; integer dev/ino), else undefined.
+ * Invalid entries are dropped; at most TRUSTED_FOLDERS_MAX (the newest, kept at the end) survive.
+ */
+export function validTrustedFolders(value: unknown): TrustedFolder[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return validFolders(value.slice(-TRUSTED_FOLDERS_MAX * 2)).slice(-TRUSTED_FOLDERS_MAX)
+}
+
+/**
+ * A copy of `value` when it is a valid remembered-folder list (same entry rules as
+ * `validTrustedFolders`), else undefined. Most recent first: at most REMEMBERED_FOLDERS_MAX
+ * (the first ones) survive.
+ */
+export function validRememberedFolders(value: unknown): RememberedFolder[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  return validFolders(value.slice(0, REMEMBERED_FOLDERS_MAX * 2)).slice(0, REMEMBERED_FOLDERS_MAX)
+}
+
 export interface ParsedPrefs {
   prefs: Prefs
   /** Keys that were present but unknown or invalid (dropped; names only, never values). */
@@ -93,6 +179,10 @@ export function parsePrefs(raw: unknown): ParsedPrefs {
       prefs[key as UiPrefKey] = value
     } else if (BOUNDS_KEYS.has(key) && validBounds(value)) {
       prefs[key as 'bounds' | 'normalBounds'] = validBounds(value)
+    } else if (key === 'commandTrusted' && validTrustedFolders(value)) {
+      prefs.commandTrusted = validTrustedFolders(value)
+    } else if (key === 'commandProjects' && validRememberedFolders(value)) {
+      prefs.commandProjects = validRememberedFolders(value)
     } else {
       // Capped: a hostile file must not flood the log with key names.
       if (dropped.length < 10) dropped.push(key.slice(0, 40))
@@ -120,8 +210,9 @@ export interface PrefsStore {
   /** A copy of the current preferences. */
   get: () => Prefs
   /**
-   * Validates and stores one key (booleans for the UI keys, a rect or undefined for bounds) and
-   * writes the file. Throws `TypeError` for an unknown key or a bad value. A failed write is
+   * Validates and stores one key (booleans for the UI keys, a rect or undefined for bounds, a
+   * list of at most TRUSTED_FOLDERS_MAX folders or undefined for `commandTrusted`, at most
+   * REMEMBERED_FOLDERS_MAX for `commandProjects`) and writes the file. Throws `TypeError` for an unknown key or a bad value. A failed write is
    * logged and the value is kept for this run.
    */
   set: (key: PrefKey, value: Prefs[PrefKey]) => Prefs
@@ -160,7 +251,13 @@ export function createPrefsStore({ dir, logger = silentLogger }: PrefsStoreOptio
   const copy = (prefs: Prefs): Prefs => ({
     ...prefs,
     ...(prefs.bounds && { bounds: { ...prefs.bounds } }),
-    ...(prefs.normalBounds && { normalBounds: { ...prefs.normalBounds } })
+    ...(prefs.normalBounds && { normalBounds: { ...prefs.normalBounds } }),
+    ...(prefs.commandTrusted && {
+      commandTrusted: prefs.commandTrusted.map((entry) => ({ ...entry }))
+    }),
+    ...(prefs.commandProjects && {
+      commandProjects: prefs.commandProjects.map((entry) => ({ ...entry }))
+    })
   })
 
   return {
@@ -178,6 +275,26 @@ export function createPrefsStore({ dir, logger = silentLogger }: PrefsStoreOptio
           const bounds = validBounds(value)
           if (!bounds) throw new TypeError(`preference ${key} must be a window rect`)
           next[key] = bounds
+        }
+      } else if (key === 'commandTrusted') {
+        next = { ...current }
+        delete next.commandTrusted
+        if (value !== undefined) {
+          const list = validTrustedFolders(value)
+          if (!list || list.length !== (value as unknown[]).length) {
+            throw new TypeError('preference commandTrusted must be a trusted folder list')
+          }
+          next.commandTrusted = list
+        }
+      } else if (key === 'commandProjects') {
+        next = { ...current }
+        delete next.commandProjects
+        if (value !== undefined) {
+          const list = validRememberedFolders(value)
+          if (!list || list.length !== (value as unknown[]).length) {
+            throw new TypeError('preference commandProjects must be a remembered folder list')
+          }
+          next.commandProjects = list
         }
       } else {
         throw new TypeError('unknown preference')
