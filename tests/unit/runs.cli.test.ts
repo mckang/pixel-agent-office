@@ -91,7 +91,8 @@ describe('discoverCli', () => {
     expect(path).toBe('/opt/custom/claude')
     expect(capture).toHaveBeenCalledWith('/bin/zsh', ['-lc', SHELL_LOOKUP_SCRIPT], {
       timeoutMs: SHELL_LOOKUP_TIMEOUT_MS,
-      env: expect.any(Object)
+      env: expect.any(Object),
+      onFailure: expect.any(Function)
     })
   })
 
@@ -161,14 +162,14 @@ describe('checkCli', () => {
     expect(await checkCli(deps('2.1.339 (Claude Code)'))).toMatchObject({ ok: true })
   })
 
-  it('refuses an older or unreadable version as unsupported', async () => {
+  it('refuses an older version as unsupported and an unreadable one as unreadable (CC-SRE-6)', async () => {
     expect(await checkCli(deps('2.1.301 (Claude Code)'))).toEqual({
       ok: false,
       reason: 'unsupported',
       version: '2.1.301'
     })
-    expect(await checkCli(deps('garbage'))).toEqual({ ok: false, reason: 'unsupported' })
-    expect(await checkCli(deps(undefined))).toEqual({ ok: false, reason: 'unsupported' })
+    expect(await checkCli(deps('garbage'))).toEqual({ ok: false, reason: 'unreadable' })
+    expect(await checkCli(deps(undefined))).toEqual({ ok: false, reason: 'unreadable' })
   })
 
   it('reports not-found when no candidate exists', async () => {
@@ -377,7 +378,7 @@ describe('login shell PATH (QA F4: npm-installed `claude` from a Finder launch)'
         existsSync(p)
       )
       const plain = await checkCli({ home: dir, env: finderEnv, override: join(bin, 'claude') })
-      if (!systemNode) expect(plain).toEqual({ ok: false, reason: 'unsupported' })
+      if (!systemNode) expect(plain).toEqual({ ok: false, reason: 'unreadable' })
       const result = await checkCli({ shell, home: dir, env: finderEnv })
       expect(result).toEqual({
         ok: true,

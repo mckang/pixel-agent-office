@@ -260,7 +260,7 @@ describe('QA US-001: CLI discovery edge cases (AC4)', () => {
     expect(await check(link)).toMatchObject({ ok: false, reason: 'unsupported' })
   })
 
-  it('a `--version` that hangs or exits non-zero is "unsupported", not a hang; log has no path', async () => {
+  it('a `--version` that hangs or exits non-zero is "unreadable", not a hang; log has no path', async () => {
     const hang = join(dir, 'claude-hang')
     writeFileSync(hang, '#!/bin/sh\nexec sleep 30\n')
     chmodSync(hang, 0o755)
@@ -269,9 +269,9 @@ describe('QA US-001: CLI discovery edge cases (AC4)', () => {
     chmodSync(bad, 0o755)
     const { logger, lines } = logCapture()
     const started = Date.now()
-    expect(await check(hang, logger)).toMatchObject({ ok: false, reason: 'unsupported' })
+    expect(await check(hang, logger)).toMatchObject({ ok: false, reason: 'unreadable' })
     expect(Date.now() - started).toBeLessThan(7_000)
-    expect(await check(bad, logger)).toMatchObject({ ok: false, reason: 'unsupported' })
+    expect(await check(bad, logger)).toMatchObject({ ok: false, reason: 'unreadable' })
     expect(lines.join('\n')).not.toContain(dir)
   }, 15_000)
 })

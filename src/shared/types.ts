@@ -519,6 +519,7 @@ export type RunStartError =
   | 'busy'
   | 'cli-not-found'
   | 'cli-unsupported'
+  | 'cli-unreadable'
   | 'spawn-failed'
   | 'folder-changed'
   | 'closing'

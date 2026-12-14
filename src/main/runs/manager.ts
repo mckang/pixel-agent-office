@@ -38,7 +38,7 @@ import {
 } from '../../shared/types'
 import { LIMITS, sanitizeDisplay } from '../ingest/schema'
 import { silentLogger, type Logger } from '../logger'
-import { CLI_MESSAGES, type CliResolver } from './cli'
+import { CLI_MESSAGES, type CliFailure, type CliResolver } from './cli'
 import { RUN_SECRET_ENV } from './settings'
 
 /** Env var naming the run in its process (and, through it, in its hooks). */
@@ -75,10 +75,18 @@ export const RUN_MESSAGES = {
   busy: `${MAX_CONCURRENT_RUNS} runs at most. Wait for one to finish or stop it.`,
   'cli-not-found': CLI_MESSAGES['not-found'],
   'cli-unsupported': CLI_MESSAGES.unsupported,
+  'cli-unreadable': CLI_MESSAGES.unreadable,
   'spawn-failed': 'Claude Code could not be started.',
   'folder-changed': 'The folder changed after it was checked. Pick it again and retry.',
   closing: 'Pixel Office is quitting; no new run was started.'
 } as const satisfies Record<RunStartError, string>
+
+/** CLI check failure → refusal. */
+const CLI_REFUSALS = {
+  'not-found': 'cli-not-found',
+  unsupported: 'cli-unsupported',
+  unreadable: 'cli-unreadable'
+} as const satisfies Record<CliFailure, RunStartError>
 
 const SUMMARY_NO_RESULT = 'Finished. No result summary was available.'
 const SUMMARY_STOPPED = 'Stopped.'
@@ -519,11 +527,15 @@ export function createRunManager(options: RunManagerOptions): RunManager {
     }
   }
 
-  const untrack = (runId: string): void => {
+  /** Stops following a run's leftover group: it is `gone`, or `dropped` past the cap. */
+  const untrack = (runId: string, why: 'gone' | 'dropped'): void => {
     const entry = lingering.get(runId)
     if (!entry) return
     if (entry.probe !== undefined) timers.clearTimeout(entry.probe)
     lingering.delete(runId)
+    // SRE CC-SRE-4: run id only (never a command or pid).
+    if (why === 'gone') logger.info('run leftover processes gone', { runId })
+    else logger.warn('run leftover processes no longer tracked', { runId })
   }
 
   /** Follows a group left behind by an ended run until it is gone (probe every LINGER_PROBE_MS). */
@@ -535,12 +547,15 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       entry.probe = timers.setTimeout(() => {
         entry.probe = undefined
         if (groupAlive(pid)) schedule()
-        else untrack(runId)
+        else untrack(runId, 'gone')
       }, LINGER_PROBE_MS)
     }
     lingering.set(runId, entry)
+    logger.info('run left processes behind', { runId })
     schedule()
-    while (lingering.size > LINGERING_GROUPS_MAX) untrack(lingering.keys().next().value!)
+    while (lingering.size > LINGERING_GROUPS_MAX) {
+      untrack(lingering.keys().next().value!, 'dropped')
+    }
   }
 
   const finalise = (record: RunRecord, spawnFailed = false): void => {
@@ -656,7 +671,7 @@ export function createRunManager(options: RunManagerOptions): RunManager {
       // Quit started during the CLI check (QA US-004 m1): stopAll already ran, so a run spawned
       // now would skip the graceful stop and the approvals' denial.
       if (closing) return refuse('closing')
-      if (!cli.ok) return refuse(cli.reason === 'not-found' ? 'cli-not-found' : 'cli-unsupported')
+      if (!cli.ok) return refuse(CLI_REFUSALS[cli.reason])
       // The CLI check is async: another start may have taken the slot meanwhile.
       if (liveCount() >= maxConcurrent) return refuse('busy')
       // CC-US001-L3: the folder may have been swapped during the CLI check. Re-checked

@@ -317,7 +317,13 @@ test('AC3: a failing run shows failed with its exit code', async () => {
 
 for (const [name, env, message] of [
   ['not found', { PIXEL_OFFICE_TEST_CLAUDE: '/nonexistent/pixel-e2e/claude' }, /was not found/],
-  ['unsupported version', { FAKE_CLAUDE_VERSION: '2.0.1 (Claude Code)' }, /not supported/]
+  ['unsupported version', { FAKE_CLAUDE_VERSION: '2.0.1 (Claude Code)' }, /not supported/],
+  // SRE CC-SRE-6: an unreadable `--version` has its own text, not "not supported".
+  [
+    'unreadable version',
+    { FAKE_CLAUDE_VERSION: 'no version here' },
+    /Could not run `claude --version`/
+  ]
 ] as const) {
   test(`AC4: CLI ${name} → a clear message, nothing spawned, no path in the log`, async () => {
     const window = await start(fakeEnv(env))

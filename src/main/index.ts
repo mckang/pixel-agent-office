@@ -63,6 +63,7 @@ import { createApprovals } from './runs/approvals'
 import { runWaitsOf, withRunApprovalWaits, type RunWaitMemory } from './runs/attention'
 import { createCliResolver } from './runs/cli'
 import { createRunManager } from './runs/manager'
+import { createPermissionRefusals } from './runs/refusals'
 import { buildRunSettings } from './runs/settings'
 import { createTrustStore } from './runs/trust'
 import { isAllowedNavigation, loopbackDevServerUrl } from './security'
@@ -707,9 +708,14 @@ async function main(): Promise<void> {
   })
   // Idle watchdog (US-004 AC3): any hook event of a run's session counts as activity.
   bus.on('event', (event) => runs.noteSessionActivity(event.sessionId))
+  // SRE CC-SRE-3: refused `/runs/permission` requests (status only), counts logged at quit.
+  const permissionRefusals = createPermissionRefusals(runsLogger)
   // Quit: pending approvals are denied first (and later requests at once), then runs stop.
   const quitTasks: Array<() => Promise<unknown>> = [
-    async () => approvals.closeAll(),
+    async () => {
+      approvals.closeAll()
+      permissionRefusals.flush()
+    },
     () => runs.stopAll()
   ]
   stopOnQuit(quitTasks)
@@ -794,7 +800,8 @@ async function main(): Promise<void> {
     noteCwd,
     {
       authorize: (runId, secret) => runs.verifyRunSecret(runId, secret),
-      submit: (runId, payload, respond) => approvals.submit(runId, payload, respond)
+      submit: (runId, payload, respond) => approvals.submit(runId, payload, respond),
+      onRefused: (status) => permissionRefusals.note(status)
     }
   ).then(({ server, status: next }) => {
     if (server) quitTasks.push(() => server.stop())

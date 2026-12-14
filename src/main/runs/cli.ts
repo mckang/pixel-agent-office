@@ -41,19 +41,37 @@ export type CliCheck =
       /** The login shell's PATH (sanitised), when it was captured: the run's PATH. */
       envPath?: string
     }
-  | { ok: false; reason: 'not-found' | 'unsupported'; version?: string }
+  | { ok: false; reason: CliFailure; version?: string }
+
+/**
+ * Why the CLI cannot be used: none found, too old, or `claude --version` failed, timed out or
+ * printed no version (`unreadable`, SRE CC-SRE-6; e.g. an npm `claude` without `node` on PATH).
+ */
+export type CliFailure = 'not-found' | 'unsupported' | 'unreadable'
 
 /** Fixed messages for the panel; they never include a path. */
 export const CLI_MESSAGES = {
   'not-found': 'Claude Code (`claude`) was not found. Install it, then try again.',
-  unsupported: `This version of Claude Code is not supported. Update to ${MIN_CLI_VERSION} or newer.`
-} as const
+  unsupported: `This version of Claude Code is not supported. Update to ${MIN_CLI_VERSION} or newer.`,
+  unreadable:
+    'Could not run `claude --version`. Check that Claude Code works in Terminal, then try again.'
+} as const satisfies Record<CliFailure, string>
 
-/** Stdout of a helper process, or undefined when it failed, timed out or could not start. */
+/** Why a helper process gave no output: killed at its time cap, or it exited non-zero / failed. */
+export type CaptureFailure = 'timeout' | 'exit'
+
+/**
+ * Stdout of a helper process, or undefined when it failed, timed out or could not start (then
+ * `onFailure`, if given, is told which).
+ */
 export type CaptureFn = (
   file: string,
   args: string[],
-  options: { timeoutMs: number; env?: NodeJS.ProcessEnv }
+  options: {
+    timeoutMs: number
+    env?: NodeJS.ProcessEnv
+    onFailure?: (reason: CaptureFailure) => void
+  }
 ) => Promise<string | undefined>
 
 export interface CliDeps {
@@ -98,26 +116,28 @@ export function knownCliPaths(home: string): string[] {
  * Runs `file args` without a shell, stdin closed, and returns its stdout (capped) when it exits
  * 0 within the timeout. Never rejects.
  */
-export const captureOutput: CaptureFn = (file, args, { timeoutMs, env }) =>
+export const captureOutput: CaptureFn = (file, args, { timeoutMs, env, onFailure }) =>
   new Promise((resolve) => {
     let out = ''
     let done = false
-    const finish = (value: string | undefined): void => {
+    const finish = (value: string | undefined, failure: CaptureFailure = 'exit'): void => {
       if (done) return
       done = true
       clearTimeout(timer)
+      if (value === undefined) onFailure?.(failure)
       resolve(value)
     }
     let child: ReturnType<typeof spawn>
     try {
       child = spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'], env, shell: false })
     } catch {
+      onFailure?.('exit')
       resolve(undefined)
       return
     }
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
-      finish(undefined)
+      finish(undefined, 'timeout')
     }, timeoutMs)
     child.stdout?.setEncoding('utf8')
     child.stdout?.on('data', (chunk: string) => {
@@ -205,13 +225,24 @@ async function discover(input: CliDeps): Promise<{ path?: string; envPath?: stri
   const candidates: string[] = []
   let envPath: string | undefined
   if (deps.shell && isAbsolute(deps.shell)) {
+    let failure: CaptureFailure = 'exit'
     const out = await deps.capture(deps.shell, ['-lc', SHELL_LOOKUP_SCRIPT], {
       timeoutMs: SHELL_LOOKUP_TIMEOUT_MS,
-      env: deps.env
+      env: deps.env,
+      onFailure: (reason) => {
+        failure = reason
+      }
     })
     const found = out === undefined ? undefined : lastAbsoluteLine(out)
     if (found) candidates.push(found)
     envPath = out === undefined ? undefined : shellPathOf(out)
+    // SRE CC-SRE-6: once per discovery, a fixed reason only (never the shell, its output or PATH).
+    // Without the shell's PATH the run gets the app's own PATH (launchd's minimal one from Finder).
+    if (out === undefined || envPath === undefined) {
+      deps.logger.warn('login shell lookup failed', {
+        reason: out === undefined ? failure : 'no-path'
+      })
+    }
   }
   candidates.push(...knownCliPaths(deps.home))
   for (const candidate of candidates) {
@@ -243,7 +274,7 @@ export async function checkCli(input: CliDeps): Promise<CliCheck> {
   const parsed = out === undefined ? undefined : parseCliVersion(out)
   if (!parsed) {
     deps.logger.warn('claude CLI version unreadable')
-    return { ok: false, reason: 'unsupported' }
+    return { ok: false, reason: 'unreadable' }
   }
   const version = parsed.join('.')
   const minimum = parseCliVersion(MIN_CLI_VERSION)!

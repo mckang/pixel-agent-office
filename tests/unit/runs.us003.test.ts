@@ -522,7 +522,12 @@ describe('approvals (approvals.ts)', () => {
     expect(respond.mock.calls[0][0]).toEqual(denyResponse('timeout'))
     expect(DENY_MESSAGES.timeout).toBe('No answer in Pixel Office (timed out)')
     expect(approvals.pendingCount()).toBe(0)
-    expect(lines.at(-1)?.meta).toEqual({ runId: 'r1', decision: 'timeout', tool: 'Bash' })
+    expect(lines.at(-1)?.meta).toEqual({
+      runId: 'r1',
+      decision: 'timeout',
+      tool: 'Bash',
+      reason: 'timeout'
+    })
     expect(approvals.decide('r1', 'req-1', true)).toBe(false)
   })
 
@@ -575,7 +580,12 @@ describe('approvals (approvals.ts)', () => {
       expect(respond).toHaveBeenCalledWith(denyResponse('unsupported'))
       expect(approvals.pendingCount()).toBe(0)
       expect(changes).not.toHaveBeenCalled()
-      expect(lines.at(-1)?.meta).toEqual({ runId: 'r1', decision: 'deny', tool })
+      expect(lines.at(-1)?.meta).toEqual({
+        runId: 'r1',
+        decision: 'deny',
+        tool,
+        reason: 'unsupported'
+      })
     }
   )
 
@@ -679,7 +689,7 @@ describe('approvals (approvals.ts)', () => {
     expect(text).not.toContain('TOKEN123')
     expect(text).not.toContain('id_rsa')
     for (const line of lines) {
-      expect(Object.keys(line.meta ?? {}).sort()).toEqual(['decision', 'runId', 'tool'])
+      expect(Object.keys(line.meta ?? {}).sort()).toEqual(['decision', 'reason', 'runId', 'tool'])
       expect(['allow', 'deny', 'timeout']).toContain(line.meta?.decision)
     }
   })
@@ -1195,7 +1205,7 @@ describe('integration: fake CLI → per-run hook → /runs/permission → approv
     expect(lines).toContainEqual({
       level: 'info',
       message: 'approval decided',
-      meta: { runId, decision: 'deny', tool: 'Bash' }
+      meta: { runId, decision: 'deny', tool: 'Bash', reason: 'stopped' }
     })
   })
 

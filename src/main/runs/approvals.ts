@@ -39,6 +39,8 @@ export const DENY_MESSAGES = {
 } as const
 
 export type DenyReason = keyof typeof DENY_MESSAGES
+/** Why a request was not allowed, as logged (SRE CC-SRE-2): a fixed enum, never request text. */
+export type DecisionReason = DenyReason | 'client-gone'
 
 /** Tools whose permission answer needs `updatedInput`, which the app never returns. */
 const NEEDS_UPDATED_INPUT = new Set(['AskUserQuestion', 'ExitPlanMode'])
@@ -463,8 +465,18 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
     }
   }
 
-  const log = (runId: string, decision: 'allow' | 'deny' | 'timeout', tool: string): void => {
-    logger.info('approval decided', { runId, decision, tool: tool || 'unknown' })
+  const log = (
+    runId: string,
+    decision: 'allow' | 'deny' | 'timeout',
+    tool: string,
+    reason?: DecisionReason
+  ): void => {
+    logger.info('approval decided', {
+      runId,
+      decision,
+      tool: tool || 'unknown',
+      ...(reason !== undefined && { reason })
+    })
   }
 
   /** Sends a decision; a throwing responder (client gone) never escapes. */
@@ -480,12 +492,13 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
   const settle = (
     record: PendingRecord,
     decision: PermissionDecision | undefined,
-    kind: 'allow' | 'deny' | 'timeout'
+    kind: 'allow' | 'deny' | 'timeout',
+    reason?: DecisionReason
   ): boolean => {
     if (pending.get(record.view.requestId) !== record) return false
     pending.delete(record.view.requestId)
     timers.clearTimeout(record.timer)
-    log(record.runId, kind, record.view.tool)
+    log(record.runId, kind, record.view.tool, reason)
     if (decision) send(record.respond, decision)
     return true
   }
@@ -496,7 +509,7 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
     reason: DenyReason,
     respond: (decision: PermissionDecision) => void
   ): PendingHandle => {
-    log(runId, 'deny', tool)
+    log(runId, 'deny', tool, reason)
     send(respond, denyResponse(reason))
     return { cancel: () => {} }
   }
@@ -529,14 +542,14 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
         respond
       }
       record.timer = timers.setTimeout(() => {
-        if (settle(record, denyResponse('timeout'), 'timeout')) emit()
+        if (settle(record, denyResponse('timeout'), 'timeout', 'timeout')) emit()
       }, timeoutMs)
       pending.set(requestId, record)
       emit()
       return {
         // Client gone (CLI stopped, curl gave up): nobody to answer, the CLI has denied.
         cancel: () => {
-          if (settle(record, undefined, 'deny')) emit()
+          if (settle(record, undefined, 'deny', 'client-gone')) emit()
         }
       }
     },
@@ -545,7 +558,7 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
       if (!record || record.runId !== runId) return false
       const done = allow
         ? settle(record, allowResponse(), 'allow')
-        : settle(record, denyResponse('user'), 'deny')
+        : settle(record, denyResponse('user'), 'deny', 'user')
       if (done) emit()
       return done
     },
@@ -553,7 +566,7 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
       let changed = false
       for (const record of [...pending.values()]) {
         if (record.runId === runId)
-          changed = settle(record, denyResponse(reason), 'deny') || changed
+          changed = settle(record, denyResponse(reason), 'deny', reason) || changed
       }
       if (changed) emit()
     },
@@ -561,7 +574,7 @@ export function createApprovals(options: ApprovalsOptions = {}): Approvals {
       closed = true
       let changed = false
       for (const record of [...pending.values()]) {
-        changed = settle(record, denyResponse('quit'), 'deny') || changed
+        changed = settle(record, denyResponse('quit'), 'deny', 'quit') || changed
       }
       if (changed) emit()
     },

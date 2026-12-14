@@ -74,6 +74,11 @@ export interface EventServerOptions {
       payload: Record<string, unknown>,
       respond: (decision: PermissionDecision) => void
     ) => PendingHandle
+    /**
+     * Called once per refused request with its status (403 / 400 / 413), never with the body
+     * (SRE CC-SRE-3: the refusals are otherwise only in the debug-level request lines).
+     */
+    onRefused?: (status: number) => void
   }
   /** Clock for `IngestEvent.receivedAt`; defaults to Date.now. */
   now?: () => number
@@ -240,6 +245,17 @@ export function createEventServer(options: EventServerOptions): EventServer {
    */
   function handlePermission(req: IncomingMessage, res: ServerResponse): void {
     const permissions = options.runPermissions!
+    const noteRefused = (status: number): void => {
+      try {
+        permissions.onRefused?.(status)
+      } catch (error) {
+        logger.error('refusal listener failed', { message: errorMessage(error) })
+      }
+    }
+    const refuse = (status: number, error: string): void => {
+      noteRefused(status)
+      sendError(res, status, error)
+    }
     const runId = req.headers[RUN_HEADER]
     const secret = req.headers[RUN_SECRET_HEADER]
     const authorized = (): boolean =>
@@ -250,10 +266,11 @@ export function createEventServer(options: EventServerOptions): EventServer {
       permissions.authorize(runId, secret)
     // Token first, then the run id and its secret (constant time in `authorize`).
     if (!isValidToken(req.headers[TOKEN_HEADER]) || !authorized()) {
-      return sendError(res, 403, 'forbidden')
+      return refuse(403, 'forbidden')
     }
     const declared = Number(req.headers['content-length'])
     if (Number.isFinite(declared) && declared > MAX_PERMISSION_BODY_BYTES) {
+      noteRefused(413)
       return rejectTooLarge(req, res, declared)
     }
     const chunks: Buffer[] = []
@@ -265,6 +282,7 @@ export function createEventServer(options: EventServerOptions): EventServer {
       if (received > MAX_PERMISSION_BODY_BYTES) {
         rejected = true
         chunks.length = 0
+        noteRefused(413)
         rejectTooLarge(req, res, 0)
         return
       }
@@ -275,17 +293,17 @@ export function createEventServer(options: EventServerOptions): EventServer {
       try {
         const parsed = parseEventBody(Buffer.concat(chunks).toString('utf8'))
         chunks.length = 0
-        if (!parsed.ok) return sendError(res, 400, 'body must be a JSON object')
+        if (!parsed.ok) return refuse(400, 'body must be a JSON object')
         const payload = parsed.value
         const event = Object.hasOwn(payload, 'hook_event_name')
           ? payload.hook_event_name
           : undefined
         const tool = Object.hasOwn(payload, 'tool_name') ? payload.tool_name : undefined
         if (event !== 'PermissionRequest' || typeof tool !== 'string' || tool === '') {
-          return sendError(res, 400, 'not a permission request')
+          return refuse(400, 'not a permission request')
         }
         // The run may have ended (or been stopped) while the body was arriving.
-        if (!authorized()) return sendError(res, 403, 'forbidden')
+        if (!authorized()) return refuse(403, 'forbidden')
         // Held until decided; no request timeout applies once the body has arrived.
         let answered = false
         const handle = permissions.submit(runId as string, payload, (decision) => {
