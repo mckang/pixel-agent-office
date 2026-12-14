@@ -54,6 +54,7 @@ import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
 import { createRecordingsControl } from './replay/control'
+import { createRecordingsListing, createSessionIndex } from './replay/sessionIndex'
 import { RECORDINGS_DIR } from './replay/retention'
 import { createRecorder } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
@@ -627,12 +628,23 @@ async function main(): Promise<void> {
   const recordingsDir = join(app.getPath('userData'), RECORDINGS_DIR)
   // US-005 (ADR-012 decision 8): the `recordSessions` preference, read for every event (cached).
   let recordSessions = prefs.get().recordSessions
+  // US-002: the History list's session index, built lazily from the store on the first listing
+  // and then fed with what the writer puts on disk. Live = the session is in the live store.
+  const sessionIndex = createSessionIndex({
+    dir: recordingsDir,
+    isLive: (sessionId) => Object.hasOwn(stateStore.getState().sessions, sessionId)
+  })
   const recorder = createRecorder({
     dir: recordingsDir,
     logger: replayLogger,
     // Nothing is queued while all recordings are being deleted (it could land in a doomed file).
     enabled: () => recordSessions && !recordings.deleting,
+    onWritten: (records, day, ends) => sessionIndex.add(records, day, ends),
     ...recordOverrides
+  })
+  const recordingsListing = createRecordingsListing({
+    index: sessionIndex,
+    recording: () => recordSessions && recorder.writer.enabled
   })
   // US-005: Delete All Recordings… (app menu, tray, `pixel:recordings-delete`). Confirmed in a
   // native dialog in main; E2E only (unpackaged + scene probe): a fixed answer instead.
@@ -661,12 +673,32 @@ async function main(): Promise<void> {
     }
   })
   const deleteRecordings = (): void => void recordings.deleteAll()
+  // US-002 (QA-US002-M1): an open History list re-lists after a delete from any path (app menu,
+  // tray, IPC) or a recording toggle; becomes the `pixel:recordings-changed` push.
+  const recordingsChanged = new Set<() => void>()
+  const notifyRecordingsChanged = (): void => {
+    for (const listener of [...recordingsChanged]) {
+      try {
+        listener()
+      } catch (error) {
+        replayLogger.error('recordings change listener failed', {
+          message: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+  }
+  // The files are gone (or partly): old handles stop resolving, the next listing rebuilds.
+  recordings.onDeleted(() => {
+    recordingsListing.reset()
+    notifyRecordingsChanged()
+  })
   // Turned off: what is queued or being written is dropped at once; turned on: from now on only.
   prefs.onChange((next, changed) => {
     if (changed !== 'recordSessions' || next.recordSessions === recordSessions) return
     recordSessions = next.recordSessions
     replayLogger.info(recordSessions ? 'recording turned on' : 'recording turned off')
     if (!recordSessions) void recorder.reset()
+    notifyRecordingsChanged()
   })
   bus.on('event', (event) => recorder.record(event))
   recorder.start()
@@ -891,7 +923,13 @@ async function main(): Promise<void> {
     mutes,
     tenx,
     runs: { manager: runs, projects, approvals, pickFolder },
-    recordings
+    recordings: {
+      deleteAll: (sender) => recordings.deleteAll(sender),
+      list: () => recordingsListing.list(),
+      onChange: (listener) => {
+        recordingsChanged.add(listener)
+      }
+    }
   })
 
   openWindow()

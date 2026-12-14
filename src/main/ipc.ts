@@ -5,6 +5,7 @@ import {
   type IngestEvent,
   type OfficeState,
   type RecordingsDeleteResult,
+  type RecordingsListResult,
   type ServerStatus
 } from '../shared/types'
 import { EVENT_BUFFER_SIZE } from './eventBuffer'
@@ -80,6 +81,13 @@ export interface IpcOptions {
    */
   recordings?: {
     deleteAll: (sender: WebContents) => Promise<RecordingsDeleteResult>
+    /** US-002: `pixel:recordings-list` (no renderer arguments): rows with opaque handles. */
+    list?: () => Promise<RecordingsListResult>
+    /**
+     * US-002: subscribes to "the recordings changed" (deleted from any path, recording toggled);
+     * each change becomes a `pixel:recordings-changed` push without a payload.
+     */
+    onChange?: (listener: () => void) => void
   }
 }
 
@@ -185,6 +193,9 @@ export function registerIpc({
   if (recordings) {
     // US-005: no arguments; the confirmation happens in main, never in the renderer.
     handleTrustedFrom(IPC_CHANNELS.recordingsDelete, (sender) => recordings.deleteAll(sender))
+    // US-002: no arguments either (anything sent is ignored); main's index, opaque handles only.
+    const list = recordings.list
+    if (list) handleTrustedFrom(IPC_CHANNELS.recordingsList, () => list())
   }
   const runsSource: RunsSnapshotSource | undefined = runs && {
     list: () => {
@@ -230,6 +241,9 @@ export function registerIpc({
   prefs.onChange((current, changed) => {
     if (isUiPrefKey(changed)) sendToApp(IPC_CHANNELS.prefs, uiPrefsOf(current))
   })
+  // US-002: no payload (the renderer re-lists through the trusted handler). Rare, so sent like
+  // `pixel:prefs` to every app window; a hidden one re-lists when its History is next shown.
+  recordings?.onChange?.(() => sendToApp(IPC_CHANNELS.recordingsChanged, undefined))
 
   const gate = createPushGate<OfficeState, IngestEvent>({
     bufferSize: EVENT_BUFFER_SIZE,

@@ -6,6 +6,7 @@ import { CommandPanel } from './CommandPanel'
 import { DebugLog } from './DebugLog'
 import { DetailPanel } from './DetailPanel'
 import { Drawer, DRAWER_ID } from './Drawer'
+import { HistoryPanel } from './HistoryPanel'
 import { HooksPanel } from './HooksPanel'
 import { OfficeView } from './OfficeView'
 import { SessionsPanel } from './SessionsPanel'
@@ -85,6 +86,8 @@ export function App(): React.JSX.Element {
         <Drawer open={drawerOpen}>
           {/* command-center US-001: run a task in a recent project. */}
           <CommandPanel visible={drawerOpen} />
+          {/* replay US-002: recorded sessions (ADR-012: a drawer section, the drawer has no tabs). */}
+          <HistoryPanel visible={drawerOpen} />
           {/* The drawer covers a right-docked detail panel: a row click closes it. */}
           <SessionsPanel
             onSessionSelected={closeDrawer}

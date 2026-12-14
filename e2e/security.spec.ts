@@ -82,12 +82,16 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'getStatus',
       // command-center US-001: recent project keys / names and run start (trusted IPC).
       'listProjects',
+      // replay US-002: recorded sessions for History (no argument; opaque row handles only).
+      'listRecordings',
       // E2E runs pin the lighting to noon (PIXEL_OFFICE_LOCAL_TIME=720, scene gate only;
       // office-life US-005); absent in normal runs.
       'localTime',
       'muteSession',
       'onEvent',
       'onPrefs',
+      // replay US-002: "recordings changed" push (no payload; History re-lists).
+      'onRecordingsChanged',
       'onSelectSession',
       'onState',
       'onStatus',

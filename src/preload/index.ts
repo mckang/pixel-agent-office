@@ -16,6 +16,7 @@ import {
   type ProjectChooseResult,
   type ProjectTrustResult,
   type RecordingsDeleteResult,
+  type RecordingsListResult,
   type RunDecideResult,
   type RunStopResult,
   type RunStartResult,
@@ -180,6 +181,17 @@ const api: PixelOfficeApi = {
   // No argument: main asks for confirmation in its own dialog (replay US-005).
   deleteRecordings: () =>
     ipcRenderer.invoke(IPC_CHANNELS.recordingsDelete) as Promise<RecordingsDeleteResult>,
+  // No argument: main lists from its own index; rows carry opaque handles only (replay US-002).
+  listRecordings: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.recordingsList) as Promise<RecordingsListResult>,
+  // Nothing from main is passed on: the callback only learns that it should re-list.
+  onRecordingsChanged: (callback) => {
+    const listener = (): void => callback()
+    ipcRenderer.on(IPC_CHANNELS.recordingsChanged, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.recordingsChanged, listener)
+    }
+  },
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

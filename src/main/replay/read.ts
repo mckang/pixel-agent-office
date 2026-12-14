@@ -33,6 +33,11 @@ export interface ReadOptions {
   uid?: number
   /** Return false to stop reading (e.g. an event cap reached). */
   onRecord: (record: ReplayRecord, day: string) => boolean | void
+  /**
+   * Called once per accepted day file with the size that will be read (the fstat size at open);
+   * the session index uses it to tell records it read from ones written afterwards.
+   */
+  onFile?: (day: string, size: number) => void
 }
 
 /**
@@ -91,6 +96,7 @@ async function readDayFile(
       return 'refused'
     }
     summary.files++
+    options.onFile?.(day, stat.size)
     // Never more than the size seen now: a file growing during the read is not chased.
     let remaining = stat.size
     const chunk = Buffer.alloc(CHUNK_BYTES)
@@ -98,23 +104,27 @@ async function readDayFile(
     let parts: Buffer[] = []
     let length = 0
     let oversize = false
+    const takeLine = (line: string): boolean => {
+      const record = parseRecord(line)
+      if (record) {
+        summary.records++
+        if (options.onRecord(record, day) === false) return false
+      } else {
+        summary.skipped++
+      }
+      return true
+    }
     const endLine = (): boolean => {
+      let go = true
       if (oversize) {
         summary.skipped++
       } else if (length > 0) {
-        const line = Buffer.concat(parts, length).toString('utf8')
-        const record = parseRecord(line)
-        if (record) {
-          summary.records++
-          if (options.onRecord(record, day) === false) return false
-        } else {
-          summary.skipped++
-        }
+        go = takeLine(Buffer.concat(parts, length).toString('utf8'))
       }
       parts = []
       length = 0
       oversize = false
-      return true
+      return go
     }
     while (remaining > 0) {
       const { bytesRead } = await handle.read(chunk, 0, Math.min(CHUNK_BYTES, remaining), null)
@@ -124,6 +134,14 @@ async function readDayFile(
       while (start < bytesRead) {
         const nl = chunk.indexOf(NEWLINE, start)
         const end = nl === -1 || nl >= bytesRead ? bytesRead : nl
+        // Fast path (the common case): a whole line inside this chunk is decoded in place.
+        if (end < bytesRead && length === 0 && !oversize) {
+          const piece = end - start
+          if (piece > RECORD_MAX_LINE_BYTES) summary.skipped++
+          else if (piece > 0 && !takeLine(chunk.toString('utf8', start, end))) return 'stop'
+          start = end + 1
+          continue
+        }
         if (!oversize) {
           const piece = end - start
           if (length + piece > RECORD_MAX_LINE_BYTES) {

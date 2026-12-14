@@ -150,6 +150,12 @@ export interface WriterOptions {
   dayOf?: (t: number) => string
   /** Called once when recording turns off (after the warn line). */
   onDisable?: (reason: string) => void
+  /**
+   * Called after records reached their day file (replay US-002: the session index follows the
+   * store). `ends[i]` is the file offset right after record i's JSON (before its newline). Not
+   * called for a batch abandoned by `reset()`. Must not throw (errors are swallowed).
+   */
+  onWritten?: (records: readonly ReplayRecord[], day: string, ends: readonly number[]) => void
 }
 
 export interface WriterStats {
@@ -288,6 +294,9 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       }
       const prefix = target.lead ? '\n' : ''
       const lines: string[] = []
+      const start = target.handle.size
+      // Each record's end offset in the file (before its newline), for `onWritten`.
+      const ends: number[] = []
       let bytes = prefix.length
       let count = 0
       for (const record of group) {
@@ -301,6 +310,7 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         }
         lines.push(line)
         bytes += length
+        ends.push(start + bytes - 1)
         count++
       }
       if (count === 0) continue
@@ -309,6 +319,14 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       target.handle.size += data.length
       target.lead = false
       stats.written += count
+      // On disk now; a batch abandoned by reset() (all recordings deleted) is not reported.
+      if (options.onWritten && gen === generation) {
+        try {
+          options.onWritten(count === group.length ? group : group.slice(0, count), day, ends)
+        } catch {
+          // The index must never break the writer.
+        }
+      }
     }
   }
 
@@ -429,6 +447,8 @@ export interface RecorderOptions {
   retentionIntervalMs?: number
   /** Owner checked by retention (defaults to the current uid). */
   uid?: number
+  /** Records that reached the store (`WriterOptions.onWritten`; the session index, US-002). */
+  onWritten?: WriterOptions['onWritten']
 }
 
 export interface Recorder {
@@ -465,7 +485,8 @@ export function createRecorder(options: RecorderOptions): Recorder {
     ...(options.queueMax !== undefined && { queueMax: options.queueMax }),
     ...(options.dayCapBytes !== undefined && { dayCapBytes: options.dayCapBytes }),
     dayOf: (t) => localDay(t + offset),
-    onDisable: stopRetention
+    onDisable: stopRetention,
+    ...(options.onWritten && { onWritten: options.onWritten })
   })
 
   const prune = async (): Promise<void> => {

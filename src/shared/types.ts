@@ -125,6 +125,17 @@ export interface PixelOfficeApi {
    * Takes no argument; never throws for refusals.
    */
   readonly deleteRecordings: () => Promise<RecordingsDeleteResult>
+  /**
+   * The recorded sessions, newest first (replay US-002). Takes no argument; row handles are
+   * valid until the next listing or delete. Never throws for refusals.
+   */
+  readonly listRecordings: () => Promise<RecordingsListResult>
+  /**
+   * Called (no payload) after the recordings changed in main: deleted from any path (app menu,
+   * tray, History) or recording turned on / off (replay US-002). Re-list with `listRecordings`;
+   * returns an unsubscribe function.
+   */
+  readonly onRecordingsChanged: (callback: () => void) => () => void
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -566,6 +577,43 @@ export type RecordingsDeleteError = 'store-refused' | 'delete-failed' | 'dialog-
 export type RecordingsDeleteResult =
   { deleted: number } | { cancelled: true } | { error: RecordingsDeleteError }
 
+/** Why the recordings could not be listed (replay US-002): fixed reasons, never a path. */
+export type RecordingsListError = 'store-refused' | 'read-failed'
+
+/**
+ * One recorded session as the History list shows it (replay US-002). `handle` is an opaque
+ * number valid for the listing it came from only; no session id, path or day name is sent.
+ */
+export interface RecordingRow {
+  handle: number
+  /** Project basename, display-sanitised ('' when the session had none). */
+  project: string
+  /** First recorded event (ms since the epoch). */
+  startedAt: number
+  /** First to last recorded event. */
+  durationMs: number
+  /** Most agents at once (main + subagents). */
+  agents: number
+  /** Approval waits (permission prompts). */
+  waits: number
+  /** `ended` (SessionEnd seen), `live` (in the office now) or `quiet` (neither). */
+  state: 'ended' | 'quiet' | 'live'
+  /** Recorded events. */
+  events: number
+  /** Some of its records were pruned: a replay would be incomplete. */
+  unavailable?: true
+}
+
+/** Result of `pixel:recordings-list` (replay US-002): newest first, at most 200 rows. */
+export interface RecordingsListResult {
+  rows: RecordingRow[]
+  /** Recorded sessions in total (rows are capped). */
+  total: number
+  /** Recording is on (preference on and not turned off by an error). */
+  recording: boolean
+  error?: RecordingsListError
+}
+
 /** The confirmation shown before the first run in a folder (ADR-011 decision 2, verbatim). */
 export const PROJECT_TRUST_WARNING =
   "Claude Code runs here without its usual trust prompt; this folder's Claude Code settings (allow rules, hooks, MCP servers) apply without asking. Trust this folder?"
@@ -665,7 +713,11 @@ export const IPC_CHANNELS = {
   /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */
   runsDecide: 'pixel:runs-decide',
   /** renderer -> main (invoke, no arguments): returns `RecordingsDeleteResult` (replay US-005) */
-  recordingsDelete: 'pixel:recordings-delete'
+  recordingsDelete: 'pixel:recordings-delete',
+  /** renderer -> main (invoke, no arguments): returns `RecordingsListResult` (replay US-002) */
+  recordingsList: 'pixel:recordings-list',
+  /** main -> renderer: no payload; the recordings changed (deleted / recording toggled, US-002) */
+  recordingsChanged: 'pixel:recordings-changed'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

@@ -56,10 +56,29 @@ function labelOf(value: unknown): string | undefined {
   return typeof value === 'string' && LABEL.test(value) ? value : undefined
 }
 
+/**
+ * Projects repeat on almost every record, and sanitising is the costliest part of reading one
+ * (replay US-002: the session index reads the whole store). A bounded memo of this pure
+ * function: when full, the oldest entry goes (one per miss, never a clear-all), so a store with
+ * hundreds of interleaved projects still hits (QA-US002-m1). Keys are at most 256 characters.
+ */
+export const PROJECT_MEMO_MAX = 1024
+const projectMemo = new Map<string, string>()
+
 function projectOf(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
+  const known = projectMemo.get(value)
+  if (known !== undefined) return known
   const parts = value.split(SEPARATORS)
-  return sanitizeDisplay(parts[parts.length - 1] ?? '', LIMITS.project)
+  const project = sanitizeDisplay(parts[parts.length - 1] ?? '', LIMITS.project)
+  if (value.length <= 256) {
+    if (projectMemo.size >= PROJECT_MEMO_MAX) {
+      const oldest = projectMemo.keys().next()
+      if (!oldest.done) projectMemo.delete(oldest.value)
+    }
+    projectMemo.set(value, project)
+  }
+  return project
 }
 
 /**

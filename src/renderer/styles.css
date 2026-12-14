@@ -101,6 +101,9 @@ body,
   background: rgba(27, 27, 36, 0.97);
   border-left: 1px solid #34344a;
   box-shadow: -0.5rem 0 1.5rem rgba(0, 0, 0, 0.4);
+  /* replay US-002: in a short window, once every section is at its minimum, scroll the drawer
+     instead of spilling sections under the status bar. */
+  overflow-y: auto;
 }
 
 .drawer[hidden] {
@@ -773,7 +776,8 @@ body,
 
 /* command-center US-001: run a task from the app (first section of the drawer). */
 .command-panel {
-  flex: 0 1 auto;
+  /* Keeps its height (≤ 50%) when the drawer is short: History and Sessions give way first. */
+  flex: 0 0 auto;
   min-height: 5rem;
   max-height: 50%;
   overflow-y: auto;
@@ -990,6 +994,121 @@ body,
   max-height: 8rem;
   overflow-y: auto;
   opacity: 0.9;
+}
+
+/* replay US-002: recorded sessions (drawer section after Command). */
+.history-panel {
+  /* Gives way before Command and Sessions when the drawer is short (keeps its min-height). */
+  flex: 0 3 auto;
+  /* The header and two rows. */
+  min-height: 5.5rem;
+  max-height: 30%;
+  overflow-y: auto;
+  border-top: 1px solid #34344a;
+  padding-top: 0.6rem;
+  font-size: 0.85rem;
+}
+
+.history-header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  background: #1b1b24;
+}
+
+.history-panel h2 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  letter-spacing: 0.05em;
+}
+
+.history-delete {
+  margin-left: auto;
+  font: inherit;
+  font-size: 0.8rem;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.1rem 0.6rem;
+  cursor: pointer;
+}
+
+.history-delete:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.history-empty,
+.history-note {
+  margin: 0 0 0.35rem;
+  opacity: 0.6;
+}
+
+.history-message {
+  margin: 0 0 0.35rem;
+  color: #f08a8a;
+}
+
+.history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.history-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  border: 1px solid #34344a;
+  background: #222230;
+  padding: 0.2rem 0.5rem;
+  white-space: nowrap;
+}
+
+.history-project {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.history-start,
+.history-duration,
+.history-agents,
+.history-waits {
+  flex: none;
+  opacity: 0.75;
+}
+
+.history-tag {
+  flex: none;
+  font-size: 0.75rem;
+  border: 1px solid #4a4a66;
+  padding: 0 0.35rem;
+}
+
+.history-tag-live {
+  color: #8fd694;
+  border-color: #5f8a62;
+}
+
+.history-tag-quiet {
+  color: #b8b8b8;
+}
+
+.history-tag-unavailable {
+  color: #e6c86e;
+  border-color: #b89a4a;
+}
+
+.history-row-unavailable .history-project {
+  opacity: 0.6;
 }
 
 /* glanceability US-007: window options in the drawer. */

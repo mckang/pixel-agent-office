@@ -4,6 +4,7 @@ import { toIngestEvent } from '../../src/main/ingest/schema'
 import {
   encodeRecord,
   parseRecord,
+  PROJECT_MEMO_MAX,
   recordFields,
   RECORD_MAX_LINE_BYTES
 } from '../../src/main/replay/record'
@@ -132,5 +133,20 @@ describe('encodeRecord / parseRecord', () => {
     expect(
       parseRecord('{"t":5,"k":"Stop","s":"a","p":"/x/y","target":"secret","tool":"a b"}')
     ).toStrictEqual({ t: 5, k: 'Stop', s: 'a', p: 'y' })
+  })
+})
+
+describe('project memo (QA-US002-m1)', () => {
+  it('stays correct past its size, interleaved, and keeps over-long keys out', () => {
+    const n = PROJECT_MEMO_MAX + 300
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < n; i++) {
+        const line = `{"t":1,"k":"Stop","s":"a","p":"/w/${round % 2 ? 'b' : 'a'}/proj-${i}"}`
+        expect(parseRecord(line)?.p).toBe(`proj-${i}`)
+      }
+    }
+    const long = `/${'d'.repeat(300)}/tail`
+    expect(parseRecord(`{"t":1,"k":"Stop","s":"a","p":"${long}"}`)?.p).toBe('tail')
+    expect(parseRecord(`{"t":1,"k":"Stop","s":"a","p":"${long}"}`)?.p).toBe('tail')
   })
 })
