@@ -1,0 +1,435 @@
+// Recording writer and recorder (replay US-001, ADR-012 decisions 1–3). Electron-free.
+//
+// The recorder runs on the bus `event` topic, which the server emits only after the 202 was sent
+// (SLO-4). `record()` only copies the allow-listed fields into a bounded in-memory queue; all
+// disk work happens later, batched (every second or every 128 records) and asynchronously, so a
+// slow, blocked or failing disk never touches the ingest path. Any I/O error turns recording off
+// for the rest of the run with one fixed warn line (no path, no event data).
+import { constants } from 'node:fs'
+import { lstat, mkdir, open, chmod } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { IngestEvent } from '../../shared/types'
+import type { Logger } from '../logger'
+import { encodeRecord, recordFields, type ReplayRecord } from './record'
+import {
+  dayFileName,
+  localDay,
+  pruneRecordings,
+  RETENTION_INTERVAL_MS,
+  TOTAL_CAP_BYTES
+} from './retention'
+
+/** Flush at least this often while records are queued. */
+export const FLUSH_INTERVAL_MS = 1000
+/** Flush as soon as this many records are queued. */
+export const FLUSH_BATCH = 128
+/** Queue bound; on overflow the oldest records are dropped (and counted). */
+export const QUEUE_MAX = 2048
+/** Per-day cap: at the cap recording pauses until the next local day. */
+export const DAY_CAP_BYTES = 24 * 1024 * 1024
+
+const DIR_MODE = 0o700
+const FILE_MODE = 0o600
+/**
+ * O_NOFOLLOW: a symlink at the day file is refused (ELOOP). O_NONBLOCK: a FIFO planted there fails
+ * (ENXIO) instead of parking an I/O thread. Writes always append.
+ */
+const OPEN_FLAGS =
+  constants.O_WRONLY |
+  constants.O_APPEND |
+  constants.O_CREAT |
+  constants.O_NOFOLLOW |
+  constants.O_NONBLOCK
+
+export const DISABLED_MESSAGE = 'recording disabled after error'
+export const PAUSED_MESSAGE = 'recording paused: daily limit'
+export const DROPPED_MESSAGE = 'recording queue overflow'
+
+/** An open day file. */
+export interface DayHandle {
+  /** Size when opened; the writer adds what it writes. */
+  size: number
+  write(data: Buffer): Promise<void>
+  close(): Promise<void>
+}
+
+/** File system seam (tests stub it to hang or fail). */
+export interface RecordingIo {
+  /** Creates (or tightens) the store dir: 0700, a real dir, our uid. */
+  ensureDir(dir: string): Promise<void>
+  /** Opens a day file for appending, with the checks in `openDayFile`. */
+  openDay(path: string): Promise<DayHandle>
+}
+
+const refusal = (code: string, message: string): Error =>
+  Object.assign(new Error(message), { code })
+
+/** The real file system, with the same refusals as logger.ts (owner, links, symlinks). */
+export function createRecordingIo(uid: number = process.getuid?.() ?? -1): RecordingIo {
+  return {
+    async ensureDir(dir) {
+      await mkdir(dir, { recursive: true, mode: DIR_MODE })
+      const stat = await lstat(dir)
+      if (stat.isSymbolicLink()) throw refusal('ESYMLINK', 'store dir is a symlink')
+      if (!stat.isDirectory()) throw refusal('ENOTDIR', 'store path is not a dir')
+      if (stat.uid !== uid) throw refusal('EOWNER', 'store dir not owned by the current user')
+      // mkdir's mode is filtered by umask and does not apply to an existing dir.
+      if ((stat.mode & 0o777) !== DIR_MODE) await chmod(dir, DIR_MODE)
+    },
+    async openDay(path) {
+      const handle = await open(path, OPEN_FLAGS, FILE_MODE)
+      let size: number
+      try {
+        const stat = await handle.stat()
+        if (!stat.isFile()) throw refusal('ENOTFILE', 'day file is not a regular file')
+        // Checked before any chmod or write: a planted hard link or a foreign file is never
+        // changed or appended to.
+        if (stat.uid !== uid) throw refusal('EOWNER', 'day file not owned by the current user')
+        if (stat.nlink > 1) throw refusal('ENLINK', 'day file has other hard links')
+        if ((stat.mode & 0o777) !== FILE_MODE) await handle.chmod(FILE_MODE)
+        size = stat.size
+      } catch (error) {
+        await handle.close().catch(() => {})
+        throw error
+      }
+      return {
+        size,
+        async write(data) {
+          let offset = 0
+          while (offset < data.length) {
+            const { bytesWritten } = await handle.write(data, offset, data.length - offset)
+            offset += bytesWritten
+          }
+        },
+        close: () => handle.close()
+      }
+    }
+  }
+}
+
+/** Only errno-like codes reach the log; never a message (it may hold a path). */
+export function reasonOf(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  return typeof code === 'string' && /^E[A-Z0-9]{1,20}$/.test(code) ? code : 'ERROR'
+}
+
+export interface WriterOptions {
+  /** The store dir (`<userData>/recordings`). */
+  dir: string
+  logger: Logger
+  io?: RecordingIo
+  flushMs?: number
+  batchMax?: number
+  queueMax?: number
+  dayCapBytes?: number
+  /** Local day key of a record time (default `localDay`; tests shift it). */
+  dayOf?: (t: number) => string
+  /** Called once when recording turns off (after the warn line). */
+  onDisable?: (reason: string) => void
+}
+
+export interface WriterStats {
+  /** Records written to disk. */
+  written: number
+  /** Records dropped because the queue was full. */
+  dropped: number
+  /** Records not written because their day reached the daily cap. */
+  capped: number
+}
+
+export interface RecordingWriter {
+  /** Queues a record; never blocks, never throws. Ignored after `close()`. */
+  push(record: ReplayRecord): void
+  /** Writes everything queued now (tests, quit). Resolves when done; never rejects. */
+  flush(): Promise<void>
+  /** Turns recording off for the run (e.g. retention failed). */
+  disable(reason: string): void
+  /** Flushes and closes the open file; logs dropped records. Never rejects. */
+  close(timeoutMs?: number): Promise<void>
+  readonly enabled: boolean
+  /** The day whose file is open, if any. */
+  readonly currentDay: string | undefined
+  /** The day paused at the daily cap, if any. */
+  readonly pausedDay: string | undefined
+  readonly queued: number
+  stats(): WriterStats
+}
+
+export function createRecordingWriter(options: WriterOptions): RecordingWriter {
+  const io = options.io ?? createRecordingIo()
+  const flushMs = options.flushMs ?? FLUSH_INTERVAL_MS
+  const batchMax = options.batchMax ?? FLUSH_BATCH
+  const queueMax = options.queueMax ?? QUEUE_MAX
+  const dayCap = options.dayCapBytes ?? DAY_CAP_BYTES
+  const dayOf = options.dayOf ?? localDay
+  const { logger } = options
+
+  let enabled = true
+  let closed = false
+  let queue: ReplayRecord[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let flushing: Promise<void> | undefined
+  let dirReady = false
+  let current: { day: string; handle: DayHandle; lead: boolean } | undefined
+  let pausedDay: string | undefined
+  const stats: WriterStats = { written: 0, dropped: 0, capped: 0 }
+
+  const clearTimer = (): void => {
+    if (timer !== undefined) clearTimeout(timer)
+    timer = undefined
+  }
+
+  const closeCurrent = (): Promise<void> => {
+    const open = current
+    current = undefined
+    return open ? open.handle.close().catch(() => {}) : Promise.resolve()
+  }
+
+  const disable = (reason: string): void => {
+    if (!enabled) return
+    enabled = false
+    queue = []
+    clearTimer()
+    // Not awaited: a hung disk must not hold anything up.
+    void closeCurrent()
+    logger.warn(DISABLED_MESSAGE, { reason })
+    try {
+      options.onDisable?.(reason)
+    } catch {
+      // A failing callback must not break the event path.
+    }
+  }
+
+  const schedule = (delay: number): void => {
+    if (!enabled || closed || timer !== undefined || flushing) return
+    timer = setTimeout(() => {
+      timer = undefined
+      void flush()
+    }, delay)
+    timer.unref?.()
+  }
+
+  const handleFor = async (day: string): Promise<{ handle: DayHandle; lead: boolean }> => {
+    if (current?.day === day) return current
+    await closeCurrent()
+    const handle = await io.openDay(join(options.dir, dayFileName(day)))
+    // An existing file may end in a torn line (crash mid-write): start on a fresh line. The
+    // reader skips the empty line this may leave.
+    current = { day, handle, lead: handle.size > 0 }
+    return current
+  }
+
+  const writeBatch = async (batch: ReplayRecord[]): Promise<void> => {
+    if (!dirReady) {
+      await io.ensureDir(options.dir)
+      dirReady = true
+    }
+    // Recording may have been turned off while the dir check was pending.
+    if (!enabled) return
+    let i = 0
+    while (i < batch.length && enabled) {
+      const day = dayOf(batch[i]!.t)
+      let end = i
+      while (end < batch.length && dayOf(batch[end]!.t) === day) end++
+      const group = batch.slice(i, end)
+      i = end
+      if (day === pausedDay) {
+        stats.capped += group.length
+        continue
+      }
+      const target = await handleFor(day)
+      if (!enabled) {
+        // Turned off while the open was pending: drop the batch and release the new handle.
+        await closeCurrent()
+        return
+      }
+      const prefix = target.lead ? '\n' : ''
+      const lines: string[] = []
+      let bytes = prefix.length
+      let count = 0
+      for (const record of group) {
+        const line = encodeRecord(record)
+        const length = Buffer.byteLength(line)
+        if (target.handle.size + bytes + length > dayCap) {
+          pausedDay = day
+          stats.capped += group.length - count
+          logger.warn(PAUSED_MESSAGE)
+          break
+        }
+        lines.push(line)
+        bytes += length
+        count++
+      }
+      if (count === 0) continue
+      const data = Buffer.from(prefix + lines.join(''))
+      await target.handle.write(data)
+      target.handle.size += data.length
+      target.lead = false
+      stats.written += count
+    }
+  }
+
+  const flush = (): Promise<void> => {
+    if (flushing) return flushing
+    clearTimer()
+    if (!enabled || queue.length === 0) return Promise.resolve()
+    const batch = queue
+    queue = []
+    flushing = writeBatch(batch)
+      .catch((error: unknown) => disable(reasonOf(error)))
+      .finally(() => {
+        flushing = undefined
+        if (queue.length >= batchMax) schedule(0)
+        else if (queue.length > 0) schedule(flushMs)
+      })
+    return flushing
+  }
+
+  return {
+    push(record) {
+      // After close() the writer is done: nothing is queued and no timer is armed.
+      if (!enabled || closed) return
+      if (queue.length >= queueMax) {
+        queue.shift()
+        stats.dropped++
+      }
+      queue.push(record)
+      if (queue.length >= batchMax) {
+        // A full batch flushes on the next turn, never inside the caller.
+        clearTimer()
+        schedule(0)
+      } else {
+        schedule(flushMs)
+      }
+    },
+    flush,
+    disable,
+    async close(timeoutMs = 1000) {
+      closed = true
+      clearTimer()
+      const done = (async () => {
+        if (flushing) await flushing
+        await flush()
+        await closeCurrent()
+      })()
+      let guard: ReturnType<typeof setTimeout> | undefined
+      await Promise.race([
+        done,
+        new Promise<void>((resolve) => {
+          guard = setTimeout(resolve, timeoutMs)
+          guard.unref?.()
+        })
+      ])
+      clearTimeout(guard)
+      if (stats.dropped > 0) logger.info(DROPPED_MESSAGE, { dropped: stats.dropped })
+    },
+    get enabled() {
+      return enabled
+    },
+    get currentDay() {
+      return current?.day
+    },
+    get pausedDay() {
+      return pausedDay
+    },
+    get queued() {
+      return queue.length
+    },
+    stats: () => ({ ...stats })
+  }
+}
+
+// --- recorder: allow-list + writer + retention ------------------------------------------------
+
+export interface RecorderOptions {
+  /** The store dir (`<userData>/recordings`). */
+  dir: string
+  logger: Logger
+  /** Recording on/off (pref `recordSessions` from US-005; default: always on). */
+  enabled?: () => boolean
+  io?: RecordingIo
+  flushMs?: number
+  queueMax?: number
+  dayCapBytes?: number
+  totalCapBytes?: number
+  /** Added to the real clock for day keys and retention (test override: fake now/day). */
+  clockOffsetMs?: number
+  retentionIntervalMs?: number
+  /** Owner checked by retention (defaults to the current uid). */
+  uid?: number
+}
+
+export interface Recorder {
+  /** Bus `event` listener: allow-list + queue. Never blocks, never throws. */
+  record(event: IngestEvent): void
+  /** Retention now and then every hour. */
+  start(): void
+  /** One retention pass (start, hourly, tests). Never rejects. */
+  prune(): Promise<void>
+  /** Quit: stops the timer, flushes and closes. Never rejects. */
+  stop(): Promise<void>
+  readonly writer: RecordingWriter
+}
+
+export function createRecorder(options: RecorderOptions): Recorder {
+  const enabled = options.enabled ?? (() => true)
+  const offset = options.clockOffsetMs ?? 0
+  const now = (): number => Date.now() + offset
+  let retentionTimer: ReturnType<typeof setInterval> | undefined
+  const stopRetention = (): void => {
+    if (retentionTimer !== undefined) clearInterval(retentionTimer)
+    retentionTimer = undefined
+  }
+  const writer = createRecordingWriter({
+    dir: options.dir,
+    logger: options.logger,
+    ...(options.io && { io: options.io }),
+    ...(options.flushMs !== undefined && { flushMs: options.flushMs }),
+    ...(options.queueMax !== undefined && { queueMax: options.queueMax }),
+    ...(options.dayCapBytes !== undefined && { dayCapBytes: options.dayCapBytes }),
+    dayOf: (t) => localDay(t + offset),
+    onDisable: stopRetention
+  })
+
+  const prune = async (): Promise<void> => {
+    if (!writer.enabled) return
+    try {
+      const result = await pruneRecordings(options.dir, {
+        now: now(),
+        totalCapBytes: options.totalCapBytes ?? TOTAL_CAP_BYTES,
+        protectDay: writer.currentDay ?? localDay(now()),
+        ...('uid' in options && { uid: options.uid })
+      })
+      if (result.error) writer.disable(result.error)
+    } catch (error) {
+      writer.disable(reasonOf(error))
+    }
+  }
+
+  return {
+    record(event) {
+      try {
+        if (!writer.enabled || !enabled()) return
+        const record = recordFields(event)
+        if (record) writer.push(record)
+      } catch {
+        // Recording must never break the bus; the writer reports its own failures.
+      }
+    },
+    start() {
+      if (retentionTimer !== undefined) return
+      setTimeout(() => void prune(), 0).unref?.()
+      retentionTimer = setInterval(
+        () => void prune(),
+        options.retentionIntervalMs ?? RETENTION_INTERVAL_MS
+      )
+      retentionTimer.unref?.()
+    },
+    prune,
+    async stop() {
+      stopRetention()
+      await writer.close()
+    },
+    writer
+  }
+}

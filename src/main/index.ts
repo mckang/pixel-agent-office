@@ -29,6 +29,7 @@ import {
   testClaudePathFor,
   testFolderDialogFor,
   testFolderPicker,
+  testRecordOverridesFor,
   testRunIdleMsFor
 } from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
@@ -51,6 +52,8 @@ import {
 import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
+import { RECORDINGS_DIR } from './replay/retention'
+import { createRecorder } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
 import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
 import {
@@ -606,6 +609,19 @@ async function main(): Promise<void> {
   })
   bus.on('event', (event) => stateStore.apply(event))
   stateStore.start()
+  // Replay recorder (replay US-001, ADR-012): allow-listed records of every accepted event,
+  // queued here (the bus runs after the 202) and written in batches off the ingest path.
+  // E2E only (unpackaged + scene probe): short flush, small caps and a fake clock.
+  const recordOverrides = testRecordOverridesFor(process.env, app.isPackaged, instrumentation)
+  const replayLogger = createLogger({ scope: 'replay', file: logFile })
+  if (Object.keys(recordOverrides).length > 0) replayLogger.warn('recorder test override enabled')
+  const recorder = createRecorder({
+    dir: join(app.getPath('userData'), RECORDINGS_DIR),
+    logger: replayLogger,
+    ...recordOverrides
+  })
+  bus.on('event', (event) => recorder.record(event))
+  recorder.start()
   // 10x whiteboard (tenx-board US-001, ADR-008): session cwds stay in this main-only registry;
   // the board service polls `<cwd>/.10x/state.json` only while a window is visible.
   const tenxRegistry = createSessionCwdRegistry()
@@ -716,7 +732,8 @@ async function main(): Promise<void> {
       approvals.closeAll()
       permissionRefusals.flush()
     },
-    () => runs.stopAll()
+    () => runs.stopAll(),
+    () => recorder.stop()
   ]
   stopOnQuit(quitTasks)
   // Last resort (forced exit, crash in a quit task): no run's process group outlives the app.

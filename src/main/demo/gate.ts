@@ -150,3 +150,55 @@ export function testFolderPicker(file: string): () => Promise<string | undefined
     return line === '' || line === 'cancel' ? undefined : line
   }
 }
+
+/**
+ * Recorder overrides for tests (replay US-001). Same gate as TEST_CLAUDE_ENV: unpackaged with the
+ * scene probe on only; a packaged app always uses the ADR-012 defaults.
+ * - FLUSH_MS: flush interval in whole ms (10 – 60 000) instead of 1 s.
+ * - CAPS: `<dayBytes>,<totalBytes>` (each 256 – 64 MiB) instead of 24 MiB / 64 MiB.
+ * - NOW: a fake current time (epoch ms, 13 digits): day keys and retention run on a clock shifted
+ *   by (NOW − real now at startup); record times stay the real arrival times.
+ */
+export const TEST_RECORD_FLUSH_ENV = 'PIXEL_OFFICE_TEST_RECORD_FLUSH_MS'
+export const TEST_RECORD_CAPS_ENV = 'PIXEL_OFFICE_TEST_RECORD_CAPS'
+export const TEST_RECORD_NOW_ENV = 'PIXEL_OFFICE_TEST_RECORD_NOW'
+
+export interface RecordOverrides {
+  flushMs?: number
+  dayCapBytes?: number
+  totalCapBytes?: number
+  /** Fake now minus real now (ms). */
+  clockOffsetMs?: number
+}
+
+const CAP_MIN = 256
+const CAP_MAX = 64 * 1024 * 1024
+
+/** The recorder overrides that apply (see TEST_RECORD_FLUSH_ENV), else an empty object. */
+export function testRecordOverridesFor(
+  env: Env,
+  isPackaged: boolean,
+  instrumentation: Pick<Instrumentation, 'scene'>,
+  realNow: number = Date.now()
+): RecordOverrides {
+  if (isPackaged || !instrumentation.scene) return {}
+  const out: RecordOverrides = {}
+  const flush = env[TEST_RECORD_FLUSH_ENV]?.trim() ?? ''
+  if (/^\d{2,5}$/.test(flush)) {
+    const ms = Number(flush)
+    if (ms >= 10 && ms <= 60_000) out.flushMs = ms
+  }
+  const caps = /^(\d{3,8}),(\d{3,8})$/.exec(env[TEST_RECORD_CAPS_ENV]?.trim() ?? '')
+  if (caps) {
+    const day = Number(caps[1])
+    const total = Number(caps[2])
+    const ok = (n: number): boolean => n >= CAP_MIN && n <= CAP_MAX
+    if (ok(day) && ok(total)) {
+      out.dayCapBytes = day
+      out.totalCapBytes = total
+    }
+  }
+  const now = env[TEST_RECORD_NOW_ENV]?.trim() ?? ''
+  if (/^\d{13}$/.test(now)) out.clockOffsetMs = Number(now) - realNow
+  return out
+}
