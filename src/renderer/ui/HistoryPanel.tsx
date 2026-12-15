@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { RecordingsListResult } from '../../shared/types'
 import { HISTORY_DELETE_FAILED_TEXT, HISTORY_ERROR_TEXT, historyView } from './historyModel'
+import { startErrorText } from './replayBarModel'
+import { replaySession } from './sharedReplaySession'
 
 /** Changes that arrive together (a delete, then a toggle) are re-listed once. */
 const CHANGE_DEBOUNCE_MS = 100
@@ -11,8 +13,14 @@ const CHANGE_DEBOUNCE_MS = 100
  * handle only (replay starts from it in US-003), never a session id or a file name. The list is
  * fetched when the drawer opens, after "Delete all…", and when main says the recordings changed
  * (deleted from the app menu / tray, recording turned on or off) while the drawer is open.
+ * replay US-003: a row (click, or Enter / Space on its button) replays that session in the
+ * office; `onReplayStarted` runs once main started it. A refusal shows a short message here
+ * (a stale handle also re-lists).
  */
-export function HistoryPanel({ visible = true }: { visible?: boolean } = {}): React.JSX.Element {
+export function HistoryPanel({
+  visible = true,
+  onReplayStarted
+}: { visible?: boolean; onReplayStarted?: () => void } = {}): React.JSX.Element {
   /** The latest listing and when it arrived (row start times are shown relative to that day). */
   const [listed, setListed] = useState<{ result: RecordingsListResult; at: number } | undefined>(
     undefined
@@ -20,6 +28,10 @@ export function HistoryPanel({ visible = true }: { visible?: boolean } = {}): Re
   const [listFailed, setListFailed] = useState(false)
   const [deleteFailed, setDeleteFailed] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [startError, setStartError] = useState<string | undefined>(undefined)
+  const session = replaySession()
+  const replayStatus = useSyncExternalStore(session.subscribe, session.get)
+  const replayingHandle = replayStatus.phase === 'live' ? undefined : replayStatus.handle
   /** One listing at a time: a refresh asked for meanwhile runs once after it (latest wins). */
   const fetching = useRef(false)
   const again = useRef<{ opened: boolean } | undefined>(undefined)
@@ -41,7 +53,10 @@ export function HistoryPanel({ visible = true }: { visible?: boolean } = {}): Re
         .then((result) => {
           setListed({ result, at: Date.now() })
           setListFailed(false)
-          if (clearDeleteError) setDeleteFailed(false)
+          if (clearDeleteError) {
+            setDeleteFailed(false)
+            setStartError(undefined)
+          }
         })
         .catch((err: unknown) => {
           console.error('[pixel-office] listRecordings failed', err)
@@ -104,13 +119,27 @@ export function HistoryPanel({ visible = true }: { visible?: boolean } = {}): Re
     }
   }
 
+  async function replay(handle: number): Promise<void> {
+    setStartError(undefined)
+    const outcome = await session.start(handle)
+    if (outcome.ok) {
+      onReplayStarted?.()
+      return
+    }
+    if (outcome.error === 'cancelled') return
+    setStartError(startErrorText(outcome.error))
+    if (outcome.error === 'invalid') refresh()
+  }
+
   const view = historyView(listed?.result, listed?.at ?? 0)
   const hasRows = view.rows.length > 0
-  const message = deleteFailed
-    ? HISTORY_DELETE_FAILED_TEXT
-    : listFailed
-      ? HISTORY_ERROR_TEXT
-      : view.error
+  const message = startError
+    ? startError
+    : deleteFailed
+      ? HISTORY_DELETE_FAILED_TEXT
+      : listFailed
+        ? HISTORY_ERROR_TEXT
+        : view.error
 
   return (
     <section className="history-panel" aria-labelledby="history-title" data-testid="history">
@@ -142,25 +171,37 @@ export function HistoryPanel({ visible = true }: { visible?: boolean } = {}): Re
           {view.rows.map((row) => (
             <li
               key={row.handle}
-              className={row.unavailable ? 'history-row history-row-unavailable' : 'history-row'}
+              className={[
+                'history-row',
+                ...(row.unavailable ? ['history-row-unavailable'] : []),
+                ...(row.handle === replayingHandle ? ['history-row-replaying'] : [])
+              ].join(' ')}
               data-testid="history-row"
               data-handle={row.handle}
               data-state={row.tag ?? 'ended'}
               aria-label={row.label}
             >
-              <span className="history-project">{row.project}</span>
-              <span className="history-start">{row.start}</span>
-              <span className="history-duration">{row.duration}</span>
-              <span className="history-agents">{row.agents}</span>
-              <span className="history-waits">{row.waits}</span>
-              {row.tag && (
-                <span className={`history-tag history-tag-${row.tag}`} data-testid="history-tag">
-                  {row.tag}
-                </span>
-              )}
-              {row.unavailable && (
-                <span className="history-tag history-tag-unavailable">unavailable</span>
-              )}
+              <button
+                type="button"
+                className="history-row-open"
+                aria-label={`Replay ${row.label}`}
+                aria-current={row.handle === replayingHandle ? 'true' : undefined}
+                onClick={() => void replay(row.handle)}
+              >
+                <span className="history-project">{row.project}</span>
+                <span className="history-start">{row.start}</span>
+                <span className="history-duration">{row.duration}</span>
+                <span className="history-agents">{row.agents}</span>
+                <span className="history-waits">{row.waits}</span>
+                {row.tag && (
+                  <span className={`history-tag history-tag-${row.tag}`} data-testid="history-tag">
+                    {row.tag}
+                  </span>
+                )}
+                {row.unavailable && (
+                  <span className="history-tag history-tag-unavailable">unavailable</span>
+                )}
+              </button>
             </li>
           ))}
         </ul>

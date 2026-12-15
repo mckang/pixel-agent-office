@@ -92,14 +92,22 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'onPrefs',
       // replay US-002: "recordings changed" push (no payload; History re-lists).
       'onRecordingsChanged',
+      // replay US-003: replay control (trusted IPC; handle / speed checked in main) and its pushes.
+      'onReplayEnded',
+      'onReplayState',
       'onSelectSession',
       'onState',
       'onStatus',
+      'pauseReplay',
       'planHooks',
+      'playReplay',
       // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv); absent in normal runs (US-006).
       'sceneProbe',
       'setPref',
+      'setReplaySpeed',
+      'startReplay',
       'startRun',
+      'stopReplay',
       // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
       'stopRun',
       // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { MAIN_AGENT_ID, type OfficeState, type RedrawStats } from '../../shared/types'
 import { browserLoopHost, createLoop } from '../engine/loop'
 import {
@@ -70,7 +70,10 @@ import {
   type CharacterTarget
 } from './characterTargets'
 import { panelSide, panelSideFor } from './panelSide'
-import { stateFeed } from './sharedStateFeed'
+import { isReplayView } from './replaySession'
+import { replaySession } from './sharedReplaySession'
+import { viewFeed } from './sharedViewFeed'
+import type { ViewFrame } from './viewFeed'
 import { createLightingClock } from './lightingClock'
 import {
   agentSelection,
@@ -129,6 +132,13 @@ import {
  * already waits for one, and the screen position of that session's character is published to
  * the approval anchors (only for those sessions, only when it changes) so its approval card
  * stands on it.
+ * replay US-003: the world reads the view feed — a replayed session while this window replays a
+ * recording (ADR-012 decision 6), else live. A switch (live ↔ replay, or another replay) starts a
+ * fresh world, so the first snapshot's characters appear seated at once (no walk-in parade and
+ * no blank frame on the way back to live: the cached live snapshot is applied in the same tick).
+ * In replay the cues (wait ages, quiet) use the frame's `t` as now, no approval anchors are
+ * published (run approval cards stay in the drawer's run rows) and characters are not selectable
+ * (the detail panel shows live sessions only). A dim layer and a "REPLAY" marker show the mode.
  */
 export function OfficeView({
   obstacleRef,
@@ -159,7 +169,14 @@ export function OfficeView({
     }
 
     const renderer = new WorldRenderer()
-    const scene = createWorld()
+    let scene = createWorld()
+    /** What the world shows: 'live' or `replay:<handle>` (a change → a fresh world). */
+    let viewKey = 'live'
+    container.dataset['view'] = 'live'
+    /** The replay frame's time (the cues' "now" in replay); undefined while live. */
+    let replayNow: number | undefined
+    /** Routine speed set by the scene probe (kept across fresh worlds). */
+    let routineSpeed: number | undefined
     let view: OverlayView | undefined
     let labels: Label[] = []
     let uiObstacles: Box[] = []
@@ -220,6 +237,8 @@ export function OfficeView({
     let attentionDueAt = Infinity
     /** Shared with the detail panel; offset only in E2E (scene probe gate). */
     const wallNow = (): number => attentionClock.now()
+    /** "Now" of the cues: the replay frame's time while replaying, else the wall clock. */
+    const cueNow = (): number => replayNow ?? wallNow()
     let outlined = outlinedKeys(selection.get())
     let targetsSig = ''
     /** E2E / demo only (scene gate): fixed local minutes for the lighting; null = the clock. */
@@ -262,7 +281,8 @@ export function OfficeView({
     const refreshAttention = (now: number): boolean => {
       if (!latest) return false
       const cues = sessionCues(latest, now)
-      attentionDueAt = now + cues.msUntilChange
+      // In replay the frames move the clock (the next frame re-derives the cues).
+      attentionDueAt = replayNow === undefined ? now + cues.msUntilChange : Infinity
       const changed = setSessionAttention(scene, cues.quiet, cues.waits)
       if (changed) overlayStale = true
       return changed
@@ -457,18 +477,52 @@ export function OfficeView({
       loop.markDirty()
     }
 
+    /** A fresh world for another view (live ↔ replay): seated at once, everything redrawn. */
+    const resetWorld = (): void => {
+      scene = createWorld()
+      setAmbient(scene, ambient.current().settings)
+      if (routineSpeed !== undefined) setRoutineSpeed(scene, routineSpeed)
+      drawnVersion = -1
+      drawnLabels = -1
+      worldStale = true
+      overlayStale = true
+      overlaySig = ''
+      bubbleSig = ''
+      bubbleSlots = new Map()
+      renderer.fullRedraw()
+      // A replayed character is never selected; a live selection does not carry into replay.
+      selection.clear()
+    }
+
+    const applyView = (view: ViewFrame): void => {
+      const key = view.mode === 'live' ? 'live' : `replay:${view.handle}`
+      if (key !== viewKey) {
+        viewKey = key
+        resetWorld()
+        container.dataset['view'] = view.mode
+      }
+      replayNow = view.mode === 'replay' ? view.now : undefined
+      applyState(view.state)
+    }
+
     const applyState = (state: OfficeState): void => {
       // Bring the simulation up to now first: a snapshot arriving during a sleep must not be
       // stepped through the time that passed before it (walkers would jump ahead).
       loop.catchUp()
-      // US-003: a run waiting for an approval shows the existing approval cue on its character.
-      latest = withRunApprovals(state, runWaitSeen, wallNow())
-      anchoredSessions = waitingRunSessions(state.runs)
+      if (replayNow === undefined) {
+        // US-003: a run waiting for an approval shows the existing approval cue on its character.
+        latest = withRunApprovals(state, runWaitSeen, wallNow())
+        anchoredSessions = waitingRunSessions(state.runs)
+      } else {
+        // Replay: no runs, no cards on replayed characters (they stay in the run rows).
+        latest = state
+        anchoredSessions = new Set()
+      }
       reconcile(scene, latest)
       publishAnchors()
       applyBoard(state)
       // Any new event undims its session at once.
-      refreshAttention(wallNow())
+      refreshAttention(cueNow())
       publishTargets(latest)
       world.dataset['characters'] = String(scene.characters.size)
       world.dataset['overflow'] = String(scene.overflow)
@@ -481,8 +535,10 @@ export function OfficeView({
      * re-published only when it changes.
      */
     const publishTargets = (state: OfficeState): void => {
-      const next = characterTargets(scene.characters.values(), state)
-      const withBoard = hasBoardTarget(state, boardGuard.off())
+      // Replayed characters are not selectable (the detail panel follows live sessions only).
+      const replaying = replayNow !== undefined
+      const next = replaying ? [] : characterTargets(scene.characters.values(), state)
+      const withBoard = !replaying && hasBoardTarget(state, boardGuard.off())
       const sig = `${next.map((t) => `${t.key}\u0000${t.label}`).join('\u0001')}\u0002${withBoard}`
       if (sig === targetsSig) return
       targetsSig = sig
@@ -532,6 +588,10 @@ export function OfficeView({
         event.clientX - box.left,
         event.clientY - box.top
       )
+      if (replayNow !== undefined) {
+        selection.clear()
+        return
+      }
       const key = at && hitTest(scene, at.x, at.y)
       const c = key !== undefined ? scene.characters.get(key) : undefined
       if (c) selection.select({ sessionId: c.sessionId, agentId: c.agentId })
@@ -612,7 +672,7 @@ export function OfficeView({
           if (typeof ms !== 'number' || !Number.isFinite(ms)) return
           attentionClock.setOffset(ms)
           loop.catchUp()
-          if (refreshAttention(wallNow())) worldStale = true
+          if (refreshAttention(cueNow())) worldStale = true
           loop.markDirty()
         }
       })
@@ -623,6 +683,7 @@ export function OfficeView({
         value: (speed: unknown): void => {
           if (typeof speed !== 'number') return
           loop.catchUp()
+          routineSpeed = speed
           if (setRoutineSpeed(scene, speed)) loop.markDirty()
         }
       })
@@ -677,7 +738,8 @@ export function OfficeView({
     // While the window is hidden the feed only keeps the latest snapshot (no reconcile, no React
     // updates; office-life US-001 AC4); on show it is applied once: `applyState` catches the loop
     // up first (a no-op after the hidden stop: no walker jump) and marks a full redraw.
-    const unsubscribeState = stateFeed().subscribe(applyState)
+    // replay US-003: the view feed (live snapshots, or this window's replay frames).
+    const unsubscribeState = viewFeed().subscribe(applyView)
 
     const syncVisibility = (): void => loop.setVisible(document.visibilityState === 'visible')
     const syncFocus = (): void => loop.setFocused(document.hasFocus())
@@ -731,6 +793,10 @@ export function OfficeView({
     refreshBubblesRef.current?.()
   }, [hideTargets])
 
+  // replay US-003: the dim layer (between the world and its text) and the marker.
+  const session = replaySession()
+  const replaying = useSyncExternalStore(session.subscribe, () => isReplayView(session.get()))
+
   return (
     <div className="office-view" ref={containerRef} data-testid="office-view">
       <canvas
@@ -738,8 +804,9 @@ export function OfficeView({
         ref={worldRef}
         data-testid="office-canvas"
         role="img"
-        aria-label="Pixel office"
+        aria-label={replaying ? 'Pixel office, replaying a recorded session' : 'Pixel office'}
       />
+      {replaying && <div className="office-replay-dim" aria-hidden="true" />}
       <canvas
         className="office-overlay"
         ref={overlayRef}
@@ -776,6 +843,11 @@ export function OfficeView({
           </li>
         )}
       </ul>
+      {replaying && (
+        <div className="replay-marker" data-testid="replay-marker">
+          REPLAY
+        </div>
+      )}
       {/* command-center US-003: approval cards standing on their runs' characters. */}
       <OfficeApprovalCards />
     </div>

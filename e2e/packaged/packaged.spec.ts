@@ -164,14 +164,22 @@ test('packaged app opens the window and serves /health on the configured port', 
     'onPrefs',
     // replay US-002: "recordings changed" push (no payload; History re-lists).
     'onRecordingsChanged',
+    // replay US-003: replay control (trusted IPC; handle / speed checked in main) and its pushes.
+    'onReplayEnded',
+    'onReplayState',
     'onSelectSession',
     'onState',
     'onStatus',
+    'pauseReplay',
     'planHooks',
+    'playReplay',
     // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv) and isolate userData; absent otherwise.
     'sceneProbe',
     'setPref',
+    'setReplaySpeed',
+    'startReplay',
     'startRun',
+    'stopReplay',
     // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
     'stopRun',
     // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).

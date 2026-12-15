@@ -54,6 +54,7 @@ import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
 import { createRecordingsControl } from './replay/control'
+import { createReplayController } from './replay/controller'
 import { createRecordingsListing, createSessionIndex } from './replay/sessionIndex'
 import { RECORDINGS_DIR } from './replay/retention'
 import { createRecorder } from './replay/writer'
@@ -929,8 +930,26 @@ async function main(): Promise<void> {
       onChange: (listener) => {
         recordingsChanged.add(listener)
       }
-    }
+    },
+    // US-003 (ADR-012 decision 5): replay in main, isolated from live state — it gets only the
+    // listing's resolver and the store dir, never the store, bus, tray, notifications or mutes.
+    replay: (output) =>
+      createReplayController({
+        dir: recordingsDir,
+        resolve: (handle) => recordingsListing.resolve(handle),
+        output,
+        onError: (error) =>
+          replayLogger.error('replay failed', {
+            message: error instanceof Error ? error.name : 'ERROR'
+          })
+      })
   })
+  // Delete-all ends the replay before any file goes (US-005 hook); so does quitting.
+  const replayController = pushes.replay
+  if (replayController) {
+    recordings.onBeforeDelete(() => replayController.end('deleted'))
+    app.on('before-quit', () => replayController.end('quit'))
+  }
 
   openWindow()
   // Dock click / relaunch while the window is hidden in the tray: show it again.

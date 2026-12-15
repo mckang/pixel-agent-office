@@ -2,6 +2,8 @@
   /* Fixed so a compact window is exactly the office + this bar (main windowState.ts
      STATUS_BAR_HEIGHT, glanceability US-007). */
   --status-bar-height: 30px;
+  /* replay US-003: the bottom replay bar (over the office, the drawer stops above it). */
+  --replay-bar-height: 2.5rem;
   color-scheme: dark;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   background: #1b1b24;
@@ -1109,6 +1111,208 @@ body,
 
 .history-row-unavailable .history-project {
   opacity: 0.6;
+}
+
+/* replay US-003: the whole row is a button that replays the session. */
+.history-row-open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+.history-row:hover {
+  border-color: #6a6a8c;
+}
+
+.history-row-replaying {
+  border-color: #9a9ad0;
+  background: #2a2a40;
+}
+
+/* replay US-003: the office while replaying — a dim layer between the world and its text
+   (cheap: one composited div, no per-frame filter), the marker top-left, the bar at the bottom. */
+.office-replay-dim {
+  position: absolute;
+  inset: 0;
+  background: rgba(10, 10, 24, 0.38);
+  pointer-events: none;
+}
+
+.replay-marker,
+.replay-notice {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 2;
+  margin: 0;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.8rem;
+  background: rgba(27, 27, 36, 0.9);
+  border: 1px solid #9a9ad0;
+}
+
+.replay-marker {
+  color: #c8c8f0;
+  font-weight: bold;
+  letter-spacing: 0.2em;
+  pointer-events: none;
+}
+
+.replay-notice {
+  max-width: calc(100% - 4rem);
+  border-color: #4a4a66;
+}
+
+.stage-replaying .drawer {
+  bottom: var(--replay-bar-height);
+}
+
+.stage-replaying .detail-panel {
+  max-height: calc(100% - 3.5rem - var(--replay-bar-height));
+}
+
+.stage-replaying .detail-panel-left {
+  top: 2.25rem;
+}
+
+.replay-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 5;
+  height: var(--replay-bar-height);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 0.75rem;
+  overflow: hidden;
+  font-size: 0.85rem;
+  white-space: nowrap;
+  background: rgba(27, 27, 36, 0.96);
+  border-top: 1px solid #4a4a66;
+}
+
+.replay-bar button {
+  flex: none;
+  font: inherit;
+  color: inherit;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+  padding: 0.15rem 0.6rem;
+  cursor: pointer;
+}
+
+.replay-bar .replay-play {
+  min-width: 2.2rem;
+}
+
+.replay-speeds {
+  flex: none;
+  display: flex;
+}
+
+.replay-bar .replay-speed {
+  padding: 0.15rem 0.45rem;
+}
+
+.replay-bar .replay-speed + .replay-speed {
+  border-left: none;
+}
+
+.replay-bar .replay-speed[aria-pressed='true'] {
+  background: #4a4a6c;
+  border-color: #9a9ad0;
+}
+
+.replay-time {
+  flex: none;
+  opacity: 0.85;
+}
+
+.replay-timeline {
+  position: relative;
+  flex: 1;
+  min-width: 3rem;
+  height: 0.45rem;
+  background: #2a2a3c;
+  border: 1px solid #4a4a66;
+}
+
+.replay-timeline-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: #8a8ab8;
+}
+
+.replay-timeline-mark {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: #ff9f1c;
+}
+
+.replay-truncated {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.6;
+}
+
+/* QA-US003-M1: in a narrow bar the banner gives way (ellipsis, still a button) before anything
+   else; "Back to live" and the other controls never shrink. */
+.replay-bar .replay-live-banner {
+  flex: 0 1 auto;
+  min-width: 4rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: #ff9f1c;
+  border-color: #ff9f1c;
+  font-weight: bold;
+}
+
+/* Narrow windows (minimum 496 px, compact 480 px): tighter spacing; the timeline only takes
+   space that is left over, and yields entirely to the live banner. */
+@media (max-width: 679px) {
+  .replay-bar {
+    gap: 0.35rem;
+    padding: 0 0.4rem;
+  }
+
+  .replay-bar button {
+    padding: 0.15rem 0.4rem;
+  }
+
+  .replay-bar .replay-play {
+    min-width: 1.8rem;
+  }
+
+  .replay-bar .replay-speed {
+    padding: 0.15rem 0.3rem;
+  }
+
+  .replay-timeline {
+    min-width: 0;
+  }
+
+  .replay-bar-live .replay-timeline {
+    display: none;
+  }
 }
 
 /* glanceability US-007: window options in the drawer. */

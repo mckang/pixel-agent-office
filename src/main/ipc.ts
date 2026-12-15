@@ -2,10 +2,12 @@
 import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import {
   IPC_CHANNELS,
+  isReplaySpeed,
   type IngestEvent,
   type OfficeState,
   type RecordingsDeleteResult,
   type RecordingsListResult,
+  type ReplaySpeed,
   type ServerStatus
 } from '../shared/types'
 import { EVENT_BUFFER_SIZE } from './eventBuffer'
@@ -17,6 +19,8 @@ import type { MuteStore } from './mutes'
 import type { ProjectList } from './projects'
 import { isUiPrefKey, uiPrefsOf, type PrefsStore } from './prefs'
 import { createPushGate, type PushGate } from './pushGate'
+import type { ReplayController, ReplayOutput } from './replay/controller'
+import { createReplayPushGate, type ReplayPushGate } from './replay/push'
 import { isAllowedNavigation } from './security'
 import {
   createVisibilityReconciler,
@@ -89,11 +93,43 @@ export interface IpcOptions {
      */
     onChange?: (listener: () => void) => void
   }
+  /**
+   * Replay (US-003): builds the controller around the output ipc.ts provides — frames go to the
+   * owning window only, through a visibility gate of their own (never the live gate or its
+   * buffer). Serves `pixel:replay-start` / `-stop` / `-play` / `-pause` / `-speed`; a window that
+   * closes or reloads ends its replay.
+   */
+  replay?: (output: ReplayOutput<WebContents>) => ReplayController<WebContents>
 }
 
 export interface IpcPushes {
   /** Sends `pixel:ui-select` to the app's windows (after a tray / notification click). */
   selectSession: (sessionId: string) => void
+  /** The replay controller built from `IpcOptions.replay` (delete-all and quit end it). */
+  replay?: ReplayController<WebContents>
+}
+
+// Argument validators for `handleTrustedFromWith`: return the checked args or throw fixed text.
+/** No renderer arguments: anything sent is dropped. */
+export const noArgs = (): [] => []
+
+/**
+ * `replay-start(handle)`: a positive safe integer (the listing's handle shape); whether it is in
+ * the latest listing is decided by `listing.resolve` (a fixed `invalid` refusal).
+ */
+export function replayHandleArgs(args: readonly unknown[]): [number] {
+  const [handle] = args
+  if (typeof handle !== 'number' || !Number.isSafeInteger(handle) || handle <= 0) {
+    throw new Error('invalid replay handle')
+  }
+  return [handle]
+}
+
+/** `replay-speed(speed)`: 1, 4 or 16. */
+export function replaySpeedArgs(args: readonly unknown[]): [ReplaySpeed] {
+  const [speed] = args
+  if (!isReplaySpeed(speed)) throw new Error('invalid replay speed')
+  return [speed]
 }
 
 /**
@@ -115,7 +151,8 @@ export function registerIpc({
   mutes,
   tenx,
   runs,
-  recordings
+  recordings,
+  replay
 }: IpcOptions): IpcPushes {
   /**
    * Invoke handler that only answers the app's own page. `onTrusted` runs first, with the sender,
@@ -142,14 +179,30 @@ export function registerIpc({
     }
   }
 
-  /** Like `handleTrusted`, for a handler that needs the sender and takes no renderer arguments. */
+  /**
+   * Like `handleTrusted`, for a handler that needs the sender and takes no renderer arguments
+   * (anything sent is dropped). For arguments use `handleTrustedFromWith`.
+   */
   function handleTrustedFrom(
     channel: string,
     handler: (sender: WebContents) => Promise<unknown>
   ): void {
-    ipcMain.handle(channel, (event: IpcMainInvokeEvent) => {
+    handleTrustedFromWith(channel, noArgs, handler)
+  }
+
+  /**
+   * Like `handleTrustedFrom`, with the renderer's arguments: `validate` runs after the sender
+   * check and before the handler, and throws (fixed text) on anything invalid. The handler only
+   * ever sees what `validate` returned (RP-US003-L2).
+   */
+  function handleTrustedFromWith<A extends unknown[]>(
+    channel: string,
+    validate: (args: readonly unknown[]) => A,
+    handler: (sender: WebContents, ...args: A) => Promise<unknown>
+  ): void {
+    ipcMain.handle(channel, (event: IpcMainInvokeEvent, ...args: unknown[]) => {
       checkSender(channel, event)
-      return handler(event.sender)
+      return handler(event.sender, ...validate(args))
     })
   }
 
@@ -252,9 +305,43 @@ export function registerIpc({
     // After a window's show snapshot: the board refreshes and re-pushes if it changed meanwhile.
     onVisibleChange: (visible) => tenx?.setVisible(visible)
   })
-  const windows = trackWindows(gate, appUrl, (mismatch) =>
-    logger.info(VISIBILITY_MISMATCH_MESSAGE, { ...mismatch })
+  // Replay frames (US-003): own gate, same visibility input as the live gate.
+  const replayGate = createReplayPushGate<WebContents>()
+  let replayController: ReplayController<WebContents> | undefined
+  const windows = trackWindows(
+    gate,
+    appUrl,
+    (mismatch) => logger.info(VISIBILITY_MISMATCH_MESSAGE, { ...mismatch }),
+    replayGate,
+    (contents) => replayController?.ownerGone(contents)
   )
+  if (replay) {
+    const controller = replay({
+      state: (owner, push) => {
+        // Like a live push: the window's real state is checked first.
+        windows.reconcile(owner, 'push')
+        replayGate.state(owner, push)
+      },
+      ended: (owner, reason) => replayGate.ended(owner, reason)
+    })
+    replayController = controller
+    // A handle of the latest listing (resolved in main); anything else is a fixed refusal.
+    handleTrustedFromWith(IPC_CHANNELS.replayStart, replayHandleArgs, (sender, handle) =>
+      controller.start(handle, sender)
+    )
+    handleTrustedFromWith(IPC_CHANNELS.replayStop, noArgs, async (sender) =>
+      controller.stop(sender)
+    )
+    handleTrustedFromWith(IPC_CHANNELS.replayPlay, noArgs, async (sender) =>
+      controller.play(sender)
+    )
+    handleTrustedFromWith(IPC_CHANNELS.replayPause, noArgs, async (sender) =>
+      controller.pause(sender)
+    )
+    handleTrustedFromWith(IPC_CHANNELS.replaySpeed, replaySpeedArgs, async (sender, speed) =>
+      controller.setSpeed(sender, speed)
+    )
+  }
   bus.on('event', (event) => gate.event(event))
   // The store already coalesces changes (one notification per STATE_PUSH_INTERVAL_MS, latest
   // state), so each notification is pushed as is. A page that loads later asks `getState`.
@@ -289,7 +376,8 @@ export function registerIpc({
     selectSession: (sessionId) => {
       windows.reconcileAll('select')
       sendToApp(IPC_CHANNELS.uiSelect, { sessionId })
-    }
+    },
+    ...(replayController && { replay: replayController })
   }
 }
 
@@ -318,7 +406,9 @@ interface TrackedWindows {
 function trackWindows(
   gate: PushGate<OfficeState, IngestEvent>,
   appUrl: () => string,
-  onMismatch: Parameters<typeof createVisibilityReconciler>[0]
+  onMismatch: Parameters<typeof createVisibilityReconciler>[0],
+  replayGate: ReplayPushGate<WebContents>,
+  onDocumentGone: (contents: WebContents) => void
 ): TrackedWindows {
   const reconciler = createVisibilityReconciler(onMismatch)
   const byContents = new Map<WebContents, (trigger: VisibilityTrigger) => void>()
@@ -332,13 +422,29 @@ function trackWindows(
       },
       win.isVisible() && !win.isMinimized()
     )
-    const check = reconciler.track(win, handle.setVisible)
+    const visible = win.isVisible() && !win.isMinimized()
+    replayGate.add(
+      contents,
+      {
+        trusted: () => isTrustedContents(contents, appUrl()),
+        send: (channel, payload) => contents.send(channel, payload)
+      },
+      visible
+    )
+    const check = reconciler.track(win, (next) => {
+      handle.setVisible(next)
+      replayGate.setVisible(contents, next)
+    })
     const reconcile = (trigger: VisibilityTrigger): void => {
       if (!win.isDestroyed()) check(trigger)
     }
     byContents.set(contents, reconcile)
     // A new document (initial load or reload) gets the replay once loaded; until then no live sends.
-    contents.on('did-navigate', () => handle.navigated())
+    contents.on('did-navigate', () => {
+      handle.navigated()
+      // A reloaded page has no replay: the old document's replay ends.
+      onDocumentGone(contents)
+    })
     contents.on('did-finish-load', () => handle.loaded())
     for (const trigger of ['hide', 'minimize', 'blur', 'show', 'restore', 'focus'] as const) {
       win.on(trigger as 'hide', () => reconcile(trigger))
@@ -346,6 +452,8 @@ function trackWindows(
     win.once('closed', () => {
       byContents.delete(contents)
       handle.dispose()
+      onDocumentGone(contents)
+      replayGate.remove(contents)
     })
   })
   return {
