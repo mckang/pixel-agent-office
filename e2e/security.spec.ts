@@ -103,6 +103,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'playReplay',
       // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv); absent in normal runs (US-006).
       'sceneProbe',
+      // replay US-004: seek (trusted IPC; a finite number, clamped in main).
+      'seekReplay',
       'setPref',
       'setReplaySpeed',
       'startReplay',

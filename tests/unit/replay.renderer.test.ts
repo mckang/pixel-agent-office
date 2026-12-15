@@ -1,6 +1,8 @@
 // replay US-003 T2: the renderer side of replay — the replay session store (start / frames /
 // end hold / exit / main-ended), the office's view feed (replay vs live, instant return to the
 // cached live snapshot) and the replay bar model (time text, progress, Esc rules, live banner).
+// US-004 T2: the scrubber — fraction ↔ offset, clamp, ←/→ keys, the seek throttle, mark positions,
+// and the store's optimistic seek (snaps to the answering frame, never toggles play).
 import { describe, expect, it, vi } from 'vitest'
 import type {
   OfficeState,
@@ -18,15 +20,26 @@ import {
   isReplayView,
   NOTICE_MS,
   REPLAY_ENDED_NOTICES,
+  shownOffset,
   type ReplayApi
 } from '../../src/renderer/ui/replaySession'
 import { createViewFeed, type ViewFrame } from '../../src/renderer/ui/viewFeed'
 import {
   barView,
+  clampOffset,
   clockText,
+  createSeekThrottle,
   escapeAction,
+  fractionAtClientX,
+  fractionAtOffset,
+  frameOffset,
   liveApprovalWaiting,
-  startErrorText
+  offsetAtFraction,
+  SEEK_STEP_MS,
+  SEEK_THROTTLE_MS,
+  seekKeyStep,
+  startErrorText,
+  type SeekKey
 } from '../../src/renderer/ui/replayBarModel'
 
 function session(id: string, extra: Partial<SessionState> = {}): SessionState {
@@ -61,12 +74,19 @@ function fakeApi(): {
   end: (e: ReplayEnded) => void
   answer: (r: ReplayStartResult) => void
   calls: string[]
+  /** Answers the oldest unanswered seek (true unless given). */
+  answerSeek: (ok?: boolean | Error) => Promise<void>
 } {
   let onState: ((p: ReplayStatePush) => void) | undefined
   let onEnded: ((e: ReplayEnded) => void) | undefined
   let resolveStart: ((r: ReplayStartResult) => void) | undefined
   const calls: string[] = []
+  const seekAnswers: Array<{ resolve: (ok: boolean) => void; reject: (e: Error) => void }> = []
   const api: ReplayApi = {
+    seekReplay: (offset) => {
+      calls.push(`seek:${offset}`)
+      return new Promise((resolve, reject) => seekAnswers.push({ resolve, reject }))
+    },
     startReplay: (handle) => {
       calls.push(`start:${handle}`)
       return new Promise((resolve) => {
@@ -103,7 +123,15 @@ function fakeApi(): {
     push: (p) => onState?.(p),
     end: (e) => onEnded?.(e),
     answer: (r) => resolveStart?.(r),
-    calls
+    calls,
+    answerSeek: async (ok = true) => {
+      const next = seekAnswers.shift()
+      if (ok instanceof Error) next?.reject(ok)
+      else next?.resolve(ok)
+      // Let the store's promise handlers run.
+      await Promise.resolve()
+      await Promise.resolve()
+    }
   }
 }
 
@@ -499,5 +527,380 @@ describe('replay bar model', () => {
   it('start error texts are fixed', () => {
     expect(startErrorText('invalid')).toMatch(/no longer available/)
     expect(startErrorText('error')).toMatch(/could not be played/)
+  })
+})
+
+describe('scrubber model (US-004)', () => {
+  it('fraction ↔ offset, clamped to the recording', () => {
+    expect(offsetAtFraction(0, 60_000)).toBe(0)
+    expect(offsetAtFraction(0.25, 60_000)).toBe(15_000)
+    expect(offsetAtFraction(1, 60_000)).toBe(60_000)
+    expect(offsetAtFraction(-0.5, 60_000)).toBe(0)
+    expect(offsetAtFraction(1.5, 60_000)).toBe(60_000)
+    expect(offsetAtFraction(Number.NaN, 60_000)).toBe(0)
+    expect(offsetAtFraction(0.5, 0)).toBe(0)
+    expect(fractionAtOffset(15_000, 60_000)).toBe(0.25)
+    expect(fractionAtOffset(-1, 60_000)).toBe(0)
+    expect(fractionAtOffset(90_000, 60_000)).toBe(1)
+    expect(fractionAtOffset(5, 0)).toBe(0)
+    for (const f of [0, 0.1, 0.333, 0.5, 0.999, 1]) {
+      expect(fractionAtOffset(offsetAtFraction(f, 7_200_000), 7_200_000)).toBeCloseTo(f, 9)
+    }
+  })
+
+  it('pointer x → fraction over the track (outside the track clamps)', () => {
+    expect(fractionAtClientX(100, 100, 400)).toBe(0)
+    expect(fractionAtClientX(300, 100, 400)).toBe(0.5)
+    expect(fractionAtClientX(500, 100, 400)).toBe(1)
+    expect(fractionAtClientX(20, 100, 400)).toBe(0)
+    expect(fractionAtClientX(900, 100, 400)).toBe(1)
+    expect(fractionAtClientX(300, 100, 0)).toBe(0)
+  })
+
+  it('clampOffset / frameOffset', () => {
+    expect(clampOffset(-5, 100)).toBe(0)
+    expect(clampOffset(50, 100)).toBe(50)
+    expect(clampOffset(500, 100)).toBe(100)
+    expect(clampOffset(Number.POSITIVE_INFINITY, 100)).toBe(0)
+    expect(clampOffset(5, 0)).toBe(0)
+    expect(frameOffset(frame({ t: 31_000 }))).toBe(30_000)
+    expect(frameOffset(frame({ t: 0 }))).toBe(0)
+    expect(frameOffset(frame({ t: 999_999 }))).toBe(60_000)
+  })
+
+  it('barView: a shown position overrides the frame; frameMs stays the frame; marks as fractions', () => {
+    const v = barView(frame({ t: 11_000, marks: [15_000, 45_000] }), 30_000)
+    expect(v).toMatchObject({
+      elapsed: '0:30',
+      total: '1:00',
+      elapsedMs: 30_000,
+      totalMs: 60_000,
+      frameMs: 10_000,
+      progress: 0.5,
+      marks: [0.25, 0.75],
+      label: '0:30 of 1:00'
+    })
+    expect(barView(frame({ t: 11_000 }), 90_000).elapsedMs).toBe(60_000)
+    expect(barView(frame({ t: 11_000 }), Number.NaN).elapsedMs).toBe(10_000)
+    // 2 h recording: a mark at 1 h is the middle of the track.
+    expect(barView(frame({ end: 1_000 + 7_200_000, marks: [3_600_000] })).marks).toEqual([0.5])
+  })
+
+  it('←/→ step ±10 s; other keys, modifiers, handled events and text fields do not', () => {
+    const key = (k: string, extra: Partial<SeekKey> = {}): SeekKey => ({
+      key: k,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      inTextEntry: false,
+      ...extra
+    })
+    expect(SEEK_STEP_MS).toBe(10_000)
+    expect(seekKeyStep(key('ArrowLeft'))).toBe(-10_000)
+    expect(seekKeyStep(key('ArrowRight'))).toBe(10_000)
+    for (const k of ['Escape', 'ArrowUp', 'ArrowDown', ' ', 'Enter', 'Home', 'l']) {
+      expect(seekKeyStep(key(k))).toBeUndefined()
+    }
+    for (const mod of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const) {
+      expect(seekKeyStep(key('ArrowRight', { [mod]: true }))).toBeUndefined()
+    }
+    expect(seekKeyStep(key('ArrowRight', { defaultPrevented: true }))).toBeUndefined()
+    expect(seekKeyStep(key('ArrowLeft', { inTextEntry: true }))).toBeUndefined()
+  })
+
+  it('seek throttle: leading at once, latest trailing per interval, flush now, click sends once', () => {
+    const t = fakeTimers()
+    const sent: number[] = []
+    const th = createSeekThrottle((o) => sent.push(o), t.timers)
+    th.push(1)
+    expect(sent).toEqual([1])
+    th.push(2)
+    th.push(3)
+    expect(th.pending()).toBe(true)
+    expect(sent).toEqual([1])
+    t.fire(SEEK_THROTTLE_MS - 1)
+    expect(sent).toEqual([1])
+    t.fire(1)
+    expect(sent).toEqual([1, 3])
+    expect(th.pending()).toBe(false)
+    // 1 s of 60 Hz pointer moves → about 10 sends.
+    sent.length = 0
+    t.fire(SEEK_THROTTLE_MS)
+    for (let i = 0; i < 60; i++) {
+      th.push(100 + i)
+      t.fire(1000 / 60)
+    }
+    expect(sent.length).toBeGreaterThanOrEqual(9)
+    expect(sent.length).toBeLessThanOrEqual(11)
+    // Release: the final position goes at once, the trailing one is dropped.
+    th.push(500)
+    expect(th.flush(600)).toBe(true)
+    expect(sent.at(-1)).toBe(600)
+    t.fire(SEEK_THROTTLE_MS * 3)
+    expect(sent.at(-1)).toBe(600)
+    // A click (down, then up at the same spot within the interval) sends once.
+    sent.length = 0
+    th.push(700)
+    expect(th.flush(700)).toBe(false)
+    expect(sent).toEqual([700])
+    // After the interval the same position is sent again (main may have moved on).
+    t.fire(SEEK_THROTTLE_MS)
+    expect(th.flush(700)).toBe(true)
+    expect(sent).toEqual([700, 700])
+    th.push(800)
+    th.cancel()
+    t.fire(SEEK_THROTTLE_MS * 2)
+    expect(sent).toEqual([700, 700])
+    expect(t.pending()).toBe(0)
+  })
+})
+
+describe('replay session store: seek (US-004)', () => {
+  it('shows the position at once, sends it, snaps to the frame after main answered', async () => {
+    const { s, f } = await started()
+    s.seek(30_000, true)
+    expect(f.calls.at(-1)).toBe('seek:30000')
+    expect(s.get().seekTo).toBe(30_000)
+    expect(shownOffset(s.get())).toBe(30_000)
+    // A frame sent before main handled the seek keeps the optimistic position.
+    f.push(frame({ t: 1_100 }))
+    expect(shownOffset(s.get())).toBe(30_000)
+    await f.answerSeek()
+    f.push(frame({ t: 31_000 }))
+    expect(s.get().seekTo).toBeUndefined()
+    expect(shownOffset(s.get())).toBe(30_000)
+    f.push(frame({ t: 31_100 }))
+    expect(shownOffset(s.get())).toBe(30_100)
+  })
+
+  it('never toggles play: paused stays paused, playing stays playing (no play / pause calls)', async () => {
+    const { s, f } = await started()
+    s.seek(10_000, true)
+    s.seek(50_000, true)
+    expect(f.calls.filter((c) => c === 'play' || c === 'pause')).toEqual([])
+  })
+
+  it('clamps to the recording; ignores non-finite offsets', async () => {
+    const { s, f } = await started()
+    s.seek(-5_000, true)
+    expect(f.calls.at(-1)).toBe('seek:0')
+    await f.answerSeek()
+    s.seek(999_999, true)
+    expect(f.calls.at(-1)).toBe('seek:60000')
+    const before = f.calls.length
+    s.seek(Number.NaN, true)
+    s.seek(Number.POSITIVE_INFINITY)
+    expect(f.calls.length).toBe(before)
+  })
+
+  it('drag: moves throttled ~10/s with the latest trailing; the release goes at once', async () => {
+    const { s, f, t } = await started()
+    s.seek(1_000)
+    s.seek(2_000)
+    s.seek(3_000)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual(['seek:1000'])
+    expect(s.get().seekTo).toBe(3_000)
+    t.fire(SEEK_THROTTLE_MS)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual(['seek:1000', 'seek:3000'])
+    s.seek(4_000)
+    s.seek(5_000, true)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual([
+      'seek:1000',
+      'seek:3000',
+      'seek:5000'
+    ])
+    // Only the latest seek's answer clears the optimistic position.
+    await f.answerSeek()
+    await f.answerSeek()
+    f.push(frame({ t: 2_000 }))
+    expect(s.get().seekTo).toBe(5_000)
+    await f.answerSeek()
+    f.push(frame({ t: 6_000 }))
+    expect(s.get().seekTo).toBeUndefined()
+  })
+
+  it('a click whose frame arrived before the release does not bring the position back', async () => {
+    const { s, f } = await started()
+    s.seek(20_000)
+    await f.answerSeek()
+    f.push(frame({ t: 21_000, playing: true }))
+    expect(s.get().seekTo).toBeUndefined()
+    s.seek(20_000, true)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual(['seek:20000'])
+    expect(s.get().seekTo).toBeUndefined()
+  })
+
+  it('←/→ step from the shown position (repeated presses accumulate before frames arrive)', async () => {
+    const { s, f, t } = await started()
+    f.push(frame({ t: 21_000 }))
+    s.step(SEEK_STEP_MS)
+    expect(s.get().seekTo).toBe(30_000)
+    s.step(SEEK_STEP_MS)
+    s.step(SEEK_STEP_MS)
+    expect(s.get().seekTo).toBe(50_000)
+    t.fire(SEEK_THROTTLE_MS)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual(['seek:30000', 'seek:50000'])
+    s.step(-SEEK_STEP_MS * 10)
+    expect(s.get().seekTo).toBe(0)
+  })
+
+  it('a refused or failed seek drops the optimistic position', async () => {
+    const { s, f } = await started()
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    s.seek(30_000, true)
+    await f.answerSeek(false)
+    expect(s.get().seekTo).toBeUndefined()
+    s.seek(40_000, true)
+    await f.answerSeek(new Error('boom'))
+    expect(s.get().seekTo).toBeUndefined()
+    expect(error).toHaveBeenCalled()
+    error.mockRestore()
+  })
+
+  it('no-op while live or starting; a seek during the end hold cancels it and stays paused', async () => {
+    const f = fakeApi()
+    const t = fakeTimers()
+    const s = createReplaySession(f.api, t.timers)
+    s.seek(1_000, true)
+    s.step(SEEK_STEP_MS)
+    const p = s.start(7)
+    f.push(frame())
+    s.seek(1_000, true)
+    expect(f.calls.some((c) => c.startsWith('seek:'))).toBe(false)
+    f.answer(OK)
+    await p
+    f.push(frame({ t: 61_000, playing: false }))
+    expect(s.get().holding).toBe(true)
+    s.seek(10_000, true)
+    expect(s.get().holding).toBe(false)
+    t.fire(END_HOLD_MS * 2)
+    expect(s.get().phase).toBe('replaying')
+    // The seek from the hold pauses main first (drops a play intent kept by a seek to the end).
+    expect(f.calls.filter((c) => c === 'play' || c === 'pause' || c.startsWith('seek:'))).toEqual([
+      'pause',
+      'seek:10000'
+    ])
+  })
+
+  it('a seek to the end while playing: the end frame arms the hold as usual', async () => {
+    const { s, f, t } = await started()
+    s.seek(60_000, true)
+    await f.answerSeek()
+    f.push(frame({ t: 61_000, playing: false }))
+    expect(s.get().holding).toBe(true)
+    t.fire(END_HOLD_MS)
+    expect(s.get().phase).toBe('live')
+  })
+
+  it('QA-US004-M1: paused, End / a drag to the end never arms the hold (also held there)', async () => {
+    const { s, f, t } = await started()
+    f.push(frame({ t: 20_000, playing: false }))
+    // End key (a final seek without a drag).
+    s.seek(60_000, true)
+    await f.answerSeek()
+    f.push(frame({ t: 61_000, playing: false }))
+    expect(s.get().holding).toBe(false)
+    t.fire(END_HOLD_MS * 2)
+    expect(s.get().phase).toBe('replaying')
+    // Back, then a drag to the right edge held there, then released there.
+    s.seek(10_000, true)
+    await f.answerSeek()
+    f.push(frame({ t: 11_000, playing: false }))
+    s.seek(40_000)
+    t.fire(SEEK_THROTTLE_MS)
+    s.seek(60_000)
+    t.fire(SEEK_THROTTLE_MS)
+    await f.answerSeek()
+    await f.answerSeek()
+    f.push(frame({ t: 61_000, playing: false }))
+    t.fire(END_HOLD_MS * 2)
+    expect(s.get()).toMatchObject({ phase: 'replaying', holding: false })
+    s.seek(60_000, true)
+    t.fire(END_HOLD_MS * 2)
+    expect(s.get()).toMatchObject({ phase: 'replaying', holding: false })
+    expect(f.calls.filter((c) => c === 'play' || c === 'pause')).toEqual([])
+  })
+
+  it('playing: a drag held at the end does not exit; dragged back and released it plays on', async () => {
+    const { s, f, t } = await started()
+    f.push(frame({ t: 20_000, playing: true }))
+    s.seek(50_000)
+    t.fire(SEEK_THROTTLE_MS)
+    s.seek(60_000)
+    await f.answerSeek()
+    await f.answerSeek()
+    // Main stops at the end (normal end frame) while the pointer is still down.
+    f.push(frame({ t: 61_000, playing: false }))
+    expect(s.get().holding).toBe(false)
+    t.fire(END_HOLD_MS * 3)
+    expect(s.get().phase).toBe('replaying')
+    // Back to the middle: main plays on from there (its play intent); release mid-track.
+    s.seek(30_000)
+    await f.answerSeek()
+    f.push(frame({ t: 31_000, playing: true }))
+    s.seek(30_000, true)
+    f.push(frame({ t: 31_100, playing: true }))
+    t.fire(END_HOLD_MS * 2)
+    expect(s.get()).toMatchObject({ phase: 'replaying', holding: false })
+    expect(f.calls.filter((c) => c === 'play' || c === 'pause')).toEqual([])
+  })
+
+  it('playing: a drag released at the end ends like playback (hold, then live)', async () => {
+    // The end frame arrived before the release (pointer held at the edge).
+    const a = await started()
+    a.f.push(frame({ t: 20_000, playing: true }))
+    a.s.seek(60_000)
+    await a.f.answerSeek()
+    a.f.push(frame({ t: 61_000, playing: false }))
+    a.t.fire(SEEK_THROTTLE_MS * 5)
+    expect(a.s.get().holding).toBe(false)
+    a.s.seek(60_000, true)
+    expect(a.s.get().holding).toBe(true)
+    a.t.fire(END_HOLD_MS)
+    expect(a.s.get().phase).toBe('live')
+    // Released before main reached the end: the end frame arms it.
+    const b = await started()
+    b.f.push(frame({ t: 20_000, playing: false }))
+    b.f.push(frame({ t: 20_000, playing: true }))
+    b.s.seek(40_000)
+    b.t.fire(SEEK_THROTTLE_MS)
+    b.s.seek(60_000, true)
+    expect(b.s.get().holding).toBe(false)
+    await b.f.answerSeek()
+    await b.f.answerSeek()
+    b.f.push(frame({ t: 61_000, playing: false }))
+    expect(b.s.get().holding).toBe(true)
+    // A seek from the hold pauses main first, then seeks; the hold is gone.
+    b.s.step(-SEEK_STEP_MS)
+    expect(b.s.get().holding).toBe(false)
+    b.t.fire(SEEK_THROTTLE_MS)
+    expect(b.f.calls.filter((c) => c === 'pause' || c.startsWith('seek:')).slice(-2)).toEqual([
+      'pause',
+      'seek:50000'
+    ])
+  })
+
+  it('playing: → past the end (steps, not a drag) arms the hold', async () => {
+    const { s, f, t } = await started()
+    f.push(frame({ t: 55_000, playing: true }))
+    s.step(SEEK_STEP_MS)
+    await f.answerSeek()
+    f.push(frame({ t: 61_000, playing: false }))
+    expect(s.get().holding).toBe(true)
+    t.fire(END_HOLD_MS)
+    expect(s.get().phase).toBe('live')
+  })
+
+  it('exit drops a waiting seek and a late answer', async () => {
+    const { s, f, t } = await started()
+    s.seek(1_000)
+    s.seek(2_000)
+    s.exit()
+    t.fire(SEEK_THROTTLE_MS * 2)
+    expect(f.calls.filter((c) => c.startsWith('seek:'))).toEqual(['seek:1000'])
+    await f.answerSeek()
+    expect(s.get()).toEqual({ phase: 'live', holding: false })
   })
 })

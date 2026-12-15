@@ -4,7 +4,15 @@
 // replay bar. Leaving replay is instant on this side (the office goes back to the cached live
 // snapshot at once), main is told afterwards.
 // The end of a recording: main pauses there (`playing: false`, `t === end`); this store holds the
-// last frame `END_HOLD_MS`, then goes back to live unless the user acted meanwhile.
+// last frame `END_HOLD_MS`, then goes back to live unless the user acted meanwhile. The hold
+// arms only when playback took the replay there (QA-US004-M1): the frame before was playing
+// (natural end, or End / → past the end while playing), or a drag that began while playing was
+// released at the end. Never while a drag is in progress, never for a paused replay seeking to
+// the end. A seek during the hold also pauses main, so main's play intent (kept for a drag that
+// touches the end and comes back, QA-US004-m2) does not resume an ended replay.
+// Seeking (US-004): `seek` shows the new position at once (`seekTo`, optimistic) and sends it to
+// main through a ~10/s throttle; the first frame after main answered the latest seek replaces
+// it (the bar snaps to the frame). Play / pause is main's: a seek never toggles it.
 // Replay frames never feed attention: nothing here touches the live state feed, the tray or
 // notifications.
 import type {
@@ -14,6 +22,7 @@ import type {
   ReplayStartError,
   ReplayStatePush
 } from '../../shared/types'
+import { clampOffset, createSeekThrottle, frameOffset, totalMsOf } from './replayBarModel'
 
 /** How long the last frame stays on screen before the office returns to live (AC3). */
 export const END_HOLD_MS = 2000
@@ -33,6 +42,8 @@ export interface ReplayStatus {
   holding: boolean
   /** A short fixed message after main ended the replay (deleted / error). */
   notice?: string
+  /** A seek on its way (ms after start): shown until the frame that answers it arrives. */
+  seekTo?: number
 }
 
 /** Fixed notices for replays main ended (other reasons need none). */
@@ -54,6 +65,7 @@ export type ReplayApi = Pick<
   | 'playReplay'
   | 'pauseReplay'
   | 'setReplaySpeed'
+  | 'seekReplay'
   | 'onReplayState'
   | 'onReplayEnded'
 >
@@ -74,6 +86,19 @@ export interface ReplaySession {
   play: () => void
   pause: () => void
   setSpeed: (speed: ReplaySpeed) => void
+  /**
+   * Seeks to `offset` ms after the recording's start (clamped). Drag moves and key repeats are
+   * throttled (~10/s, trailing kept); `final` (release, click) is sent at once.
+   */
+  seek: (offset: number, final?: boolean) => void
+  /** Seeks `deltaMs` from the shown position (←/→). */
+  step: (deltaMs: number) => void
+}
+
+/** The position the bar shows: a seek on its way, else the frame's (ms after start). */
+export function shownOffset(status: ReplayStatus): number | undefined {
+  if (status.seekTo !== undefined) return status.seekTo
+  return status.frame ? frameOffset(status.frame) : undefined
 }
 
 /** The frame the office shows: the current replay's latest frame, else none (live). */
@@ -110,6 +135,51 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
   let startToken = 0
   let holdTimer: unknown
   let noticeTimer: unknown
+  /** Bumped by every seek sent, start and exit: an older seek's answer is stale. */
+  let seekToken = 0
+  /** Main answered the latest seek: the next frame shows it. */
+  let seekAnswered = false
+  /** A scrubber drag is in progress (moves sent, no release yet): no end hold meanwhile. */
+  let dragging = false
+  /** The drag in progress began while the replay was playing. */
+  let dragFromPlaying = false
+  /** A drag that began while playing was released at the end: the end frame arms the hold. */
+  let holdOnEnd = false
+
+  const sendSeek = (offset: number): void => {
+    const token = ++seekToken
+    seekAnswered = false
+    const settle = (ok: boolean): void => {
+      if (token !== seekToken) return
+      if (ok) seekAnswered = true
+      // No replay in main (or a refusal): stop showing a position that will never come.
+      else if (status.seekTo !== undefined) set({ ...status, seekTo: undefined })
+    }
+    let reply: Promise<boolean>
+    try {
+      reply = api.seekReplay(offset)
+    } catch (error) {
+      reply = Promise.reject(error)
+    }
+    reply.then(
+      (ok) => settle(ok === true),
+      (error) => {
+        logError('seekReplay')(error)
+        settle(false)
+      }
+    )
+  }
+  const seeks = createSeekThrottle(sendSeek, timers)
+
+  /** Forgets seeks of a replay that ended or is being replaced. */
+  const dropSeeks = (): void => {
+    seeks.cancel()
+    seekToken++
+    seekAnswered = false
+    dragging = false
+    dragFromPlaying = false
+    holdOnEnd = false
+  }
 
   const set = (next: ReplayStatus): void => {
     status = next
@@ -127,6 +197,16 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
     holdTimer = undefined
   }
 
+  /** Starts the end hold (the caller sets `holding: true`). */
+  const armHold = (): void => {
+    cancelHold()
+    holdOnEnd = false
+    holdTimer = timers.set(() => {
+      holdTimer = undefined
+      exit()
+    }, END_HOLD_MS)
+  }
+
   const clearNoticeTimer = (): void => {
     if (noticeTimer !== undefined) timers.clear(noticeTimer)
     noticeTimer = undefined
@@ -135,6 +215,7 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
   /** Live now, with an optional notice (cleared after NOTICE_MS). */
   const toLive = (notice?: string): void => {
     cancelHold()
+    dropSeeks()
     clearNoticeTimer()
     if (notice) {
       noticeTimer = timers.set(() => {
@@ -164,21 +245,29 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
 
   api.onReplayState((push) => {
     if (status.phase === 'live' || push?.handle !== status.handle) return
-    const wasAtEnd = atEnd(status.frame)
     const nowAtEnd = atEnd(push)
+    // Playback reached the end: the frame before was playing (or a playing drag was released
+    // at the end). A paused seek to the end, or a drag still held there, is no end (M1).
+    const playedToEnd = status.frame?.playing === true || holdOnEnd
     let holding = status.holding
     if (!nowAtEnd) {
       cancelHold()
       holding = false
-    } else if (!wasAtEnd && status.phase === 'replaying') {
-      cancelHold()
+      holdOnEnd = false
+    } else if (!holding && playedToEnd && !dragging && status.phase === 'replaying') {
+      armHold()
       holding = true
-      holdTimer = timers.set(() => {
-        holdTimer = undefined
-        exit()
-      }, END_HOLD_MS)
     }
-    set({ ...status, frame: push, holding })
+    // The first frame after main answered the latest seek (none waiting) shows where it went.
+    let seekTo = status.seekTo
+    if (seekAnswered && !seeks.pending()) {
+      seekAnswered = false
+      seekTo = undefined
+    }
+    const next: ReplayStatus = { ...status, frame: push, holding }
+    if (seekTo === undefined) delete next.seekTo
+    else next.seekTo = seekTo
+    set(next)
   })
 
   api.onReplayEnded((ended) => {
@@ -187,6 +276,42 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
     startToken++
     toLive(REPLAY_ENDED_NOTICES[ended?.reason])
   })
+
+  /** `drag`: a scrubber move (not final) — the end hold waits for the release. */
+  const seekTo = (offset: number, final: boolean, drag: boolean): void => {
+    // Only a running replay with a frame of its own (not one being started or replaced).
+    const frame = status.frame
+    if (status.phase !== 'replaying' || !frame || frame.handle !== status.handle) return
+    if (!Number.isFinite(offset)) return
+    // A seek from the end hold stays paused there: drop main's play intent first (pause is
+    // sent before the seek, so main handles it first).
+    if (status.holding) api.pauseReplay().catch(logError('pauseReplay'))
+    userActed()
+    const total = totalMsOf(frame)
+    const target = clampOffset(offset, total)
+    if (drag && !dragging) {
+      dragging = true
+      dragFromPlaying = frame.playing
+    }
+    let sent = true
+    if (final) {
+      // A drag begun while playing and released at the end ends like playback would.
+      holdOnEnd = dragging && dragFromPlaying && target >= total && total > 0
+      dragging = false
+      dragFromPlaying = false
+      // A click (down + up) sends once: the release repeats nothing, and must not bring back a
+      // position its frame already replaced.
+      sent = seeks.flush(target)
+    } else seeks.push(target)
+    if (sent && status.seekTo !== target) set({ ...status, seekTo: target })
+    // Released where main already is (at the end): no frame will come to arm the hold.
+    if (holdOnEnd && atEnd(status.frame) && !status.holding) {
+      armHold()
+      set({ ...status, holding: true })
+    }
+  }
+
+  const seek = (offset: number, final = false): void => seekTo(offset, final, !final)
 
   return {
     get: () => status,
@@ -199,6 +324,7 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
     async start(handle) {
       const token = ++startToken
       cancelHold()
+      dropSeeks()
       clearNoticeTimer()
       // Replacing a running replay keeps its last frame on screen until the new one arrives.
       set({
@@ -228,10 +354,7 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
       set({ phase: 'replaying', handle, holding: false, ...(frame && { frame }) })
       // The answer can follow a frame already paused at the end (a very short recording).
       if (atEnd(frame)) {
-        holdTimer = timers.set(() => {
-          holdTimer = undefined
-          exit()
-        }, END_HOLD_MS)
+        armHold()
         set({ ...status, holding: true })
       }
       return { ok: true }
@@ -245,6 +368,12 @@ export function createReplaySession(api: ReplayApi, timers: ReplayTimers): Repla
     },
     setSpeed(speed) {
       if (userActed()) api.setReplaySpeed(speed).catch(logError('setReplaySpeed'))
+    },
+    seek,
+    step(deltaMs) {
+      const from = shownOffset(status)
+      if (from === undefined || !Number.isFinite(deltaMs)) return
+      seekTo(from + deltaMs, false, false)
     }
   }
 }

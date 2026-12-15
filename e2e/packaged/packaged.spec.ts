@@ -175,6 +175,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'playReplay',
     // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv) and isolate userData; absent otherwise.
     'sceneProbe',
+    // replay US-004: seek (trusted IPC; a finite number, clamped in main).
+    'seekReplay',
     'setPref',
     'setReplaySpeed',
     'startReplay',

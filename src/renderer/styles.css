@@ -1237,13 +1237,35 @@ body,
 
 .replay-time {
   flex: none;
+  /* Set by ReplayBar from the total's length (US-004). */
+  min-width: var(--replay-time-min, 0);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
   opacity: 0.85;
 }
 
 .replay-timeline {
-  position: relative;
+  /* US-004 scrubber: the whole bar height is the hit area; the track is drawn inside it. */
   flex: 1;
   min-width: 3rem;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  padding: 0 0.3rem;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.replay-timeline:focus-visible .replay-timeline-track {
+  outline: 1px solid #9a9ad0;
+  outline-offset: 3px;
+}
+
+.replay-timeline-track {
+  position: relative;
+  flex: 1;
   height: 0.45rem;
   background: #2a2a3c;
   border: 1px solid #4a4a66;
@@ -1257,13 +1279,28 @@ body,
   background: #8a8ab8;
 }
 
+/* Approval-wait starts: square pixel ticks above and below the track. */
 .replay-timeline-mark {
   position: absolute;
-  top: -3px;
-  bottom: -3px;
-  width: 2px;
+  top: -5px;
+  bottom: -5px;
+  width: 3px;
   margin-left: -1px;
   background: #ff9f1c;
+  pointer-events: none;
+}
+
+.replay-timeline-thumb {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 14px;
+  margin-left: -3px;
+  transform: translateY(-50%);
+  background: #e8e6f0;
+  border: 1px solid #1b1b24;
+  box-sizing: border-box;
+  pointer-events: none;
 }
 
 .replay-truncated {
@@ -1312,6 +1349,11 @@ body,
 
   .replay-bar-live .replay-timeline {
     display: none;
+  }
+
+  /* QA-US004-m3: no scrubber to keep still, so no reserved width — the banner gets it. */
+  .replay-bar-live .replay-time {
+    min-width: 0;
   }
 }
 

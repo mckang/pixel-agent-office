@@ -150,6 +150,13 @@ export interface PixelOfficeApi {
   readonly pauseReplay: () => Promise<boolean>
   /** Sets the replay speed (1, 4 or 16; anything else rejects); false when there is no replay. */
   readonly setReplaySpeed: (speed: ReplaySpeed) => Promise<boolean>
+  /**
+   * Seeks this window's replay to `offset` ms after the session's first event (the frame's
+   * `t - start`; `marks` use the same base), clamped to [0, end - start]. Play / pause is kept;
+   * a playing replay continues from there. Anything but a finite number rejects; false when
+   * there is no replay (replay US-004).
+   */
+  readonly seekReplay: (offset: number) => Promise<boolean>
   /** Called with each replay frame (≤ 10/s, held while hidden); returns an unsubscribe. */
   readonly onReplayState: (callback: (push: ReplayStatePush) => void) => () => void
   /** Called once when this window's replay ends; returns an unsubscribe. */
@@ -663,7 +670,12 @@ export interface ReplayStatePush {
   speed: ReplaySpeed
   /** Only the first REPLAY_MAX_EVENTS events of the session are replayed. */
   truncated: boolean
-  /** Approval prompts (permission_prompt), ms after `start`, ascending, at most REPLAY_MAX_MARKS. */
+  /**
+   * Where approval waits began (the reducer's rule: a session gets a new `waitingSince`; a
+   * second prompt during the same wait adds none), ms after `start`, ascending, deduped, the
+   * same for every frame of a replay. At most REPLAY_MAX_MARKS (200); more are thinned evenly,
+   * first and last kept (replay US-004).
+   */
   marks: number[]
 }
 
@@ -797,6 +809,8 @@ export const IPC_CHANNELS = {
   replayPause: 'pixel:replay-pause',
   /** renderer -> main (invoke, `ReplaySpeed`): returns boolean */
   replaySpeed: 'pixel:replay-speed',
+  /** renderer -> main (invoke, finite number: ms after the session's start): returns boolean */
+  replaySeek: 'pixel:replay-seek',
   /** main -> renderer: `ReplayStatePush` (owning window only, ≤ 10/s, held while hidden) */
   replayState: 'pixel:replay-state',
   /** main -> renderer: `ReplayEnded` */

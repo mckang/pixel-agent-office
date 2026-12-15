@@ -1,4 +1,4 @@
-// replay US-003 T1: the main ReplayController — loading a listed session through readDays only
+// replay US-003 T1 (+ US-004 T1 seek, at the end): the main ReplayController — loading a listed session through readDays only
 // (session filter, 50k cap, (t, seq) order, pruned days), the virtual clock (1×/4×/16×, gap
 // cap, play / pause / end), endings (user, delete, window gone, quit, invalid, error), push rate,
 // isolation from the live store / bus / tray / notifications / recorder, determinism against the
@@ -12,10 +12,15 @@ import { EventBus } from '../../src/main/eventBus'
 import {
   buildTimeline,
   createReplayController,
+  positionAt,
+  prepareTimeline,
   recordTimeAt,
   REPLAY_CHECKPOINT_EVERY,
   REPLAY_GAP_CAP_MS,
+  REPLAY_MAX_MARKS,
+  REPLAY_PREPARE_CHUNK,
   REPLAY_PUSH_INTERVAL_MS,
+  thinMarks,
   type ReplayController,
   type ReplayTimers
 } from '../../src/main/replay/controller'
@@ -159,7 +164,7 @@ const agentIds = (state: OfficeState, sessionId: string): string[] =>
   Object.keys(state.sessions[sessionId]?.agents ?? {}).sort()
 
 describe('timeline (pure)', () => {
-  it('sorts by (t, seq), caps gaps for playback and keeps the record clock linear', () => {
+  it('sorts by (t, seq), caps gaps for playback and keeps the record clock linear', async () => {
     const records = [
       rec('s', T0 + 1_000, 'PreToolUse', { tool: 'Read', u: 'u1' }),
       rec('s', T0, 'SessionStart'),
@@ -178,13 +183,15 @@ describe('timeline (pure)', () => {
     expect(timeline.offsets).toEqual([0, 1_000, 1_000, 1_000 + REPLAY_GAP_CAP_MS, 12_000])
     expect(timeline.start).toBe(T0)
     expect(timeline.end).toBe(T0 + 62_000)
-    expect(timeline.marks).toEqual([61_000])
+    expect('marks' in timeline).toBe(false)
     // Halfway through the compressed 60 s gap (5 s of playback) = 30 s of record time.
     expect(recordTimeAt(timeline, 1_000 + REPLAY_GAP_CAP_MS / 2)).toBe(T0 + 31_000)
     expect(recordTimeAt(timeline, 500)).toBe(T0 + 500)
     expect(recordTimeAt(timeline, 99_999)).toBe(T0 + 62_000)
     // The events never carry a target (never recorded).
     expect(timeline.events.every((e) => !('target' in e))).toBe(true)
+    // Marks come from the fold (US-004): the reducer's approval-wait start.
+    expect((await prepareTimeline(timeline))!.marks).toEqual([61_000])
   })
 })
 
@@ -771,5 +778,462 @@ describe('perf (AC6): 10k-event session at 16×', () => {
     // CPU per frame (fold + tick + snapshot): far below a frame budget; total < 1% of real time.
     expect(spent / pushes).toBeLessThan(2)
     expect(spent).toBeLessThan(realMs * 0.01)
+  })
+})
+
+// ---------------------------------------------------------------------------------------------
+// replay US-004 T1: seek — checkpoints prepared at start, seek == straight play, play / pause
+// kept, clamp, owner only, push, approval-wait marks (reducer rule, capped), perf (2 h / 10k).
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * A busy session: tools on the main agent and subagents, approval prompts, stops, prompts,
+ * same-time ties, 45 s gaps (compressed to 10 s) and 7 min gaps (sessions go stale on tick).
+ */
+function busySession(n: number, step = 300): ReplayRecord[] {
+  const out: ReplayRecord[] = [rec('s1', T0, 'SessionStart')]
+  let t = T0
+  for (let i = 1; i < n; i++) {
+    t += i % 401 === 0 ? 420_000 : i % 97 === 0 ? 45_000 : i % 13 === 0 ? 0 : step
+    const a = i % 5 === 0 ? `sub-${i % 3}` : undefined
+    const sub = a ? { a, at: 'Explore' } : {}
+    const tool = i % 3 ? 'Read' : 'Bash'
+    switch (i % 8) {
+      case 0:
+        out.push(rec('s1', t, 'SubagentStart', { a: `sub-${i % 3}`, at: 'Explore' }))
+        break
+      case 1:
+      case 4:
+        out.push(rec('s1', t, 'PreToolUse', { tool, u: `u${i}`, ...sub }))
+        break
+      case 2:
+        out.push(rec('s1', t, 'Notification', { n: 'permission_prompt', ...sub }))
+        break
+      case 3:
+      case 5:
+        out.push(rec('s1', t, 'PostToolUse', { tool, u: `u${i - 2}`, ...sub }))
+        break
+      case 6:
+        out.push(rec('s1', t, i % 3 ? 'Stop' : 'SubagentStop', i % 3 ? {} : { a: `sub-${i % 3}` }))
+        break
+      default:
+        out.push(rec('s1', t, 'UserPromptSubmit'))
+    }
+  }
+  return out
+}
+
+/** The office at record time `time` after a straight fold from the start (no checkpoints). */
+async function straightAt(records: ReplayRecord[], time: number): Promise<OfficeState> {
+  const { foldEvent } = await import('../../src/main/replay/controller')
+  const { initialState, tick } = await import('../../src/main/state/reducer')
+  const { toSnapshot } = await import('../../src/main/state/snapshot')
+  let state = initialState()
+  for (const event of buildTimeline(records, false).events) {
+    if (event.receivedAt > time) break
+    state = foldEvent(state, event)
+  }
+  return toSnapshot(tick(state, time))
+}
+
+async function started(records: ReplayRecord[]): Promise<{ h: Harness; me: Owner }> {
+  writeDay(DAY, records)
+  const h = harness()
+  h.listed.set(1, listing('s1', [DAY]))
+  const me = owner()
+  expect(await h.controller.start(1, me)).toMatchObject({ ok: true })
+  return { h, me }
+}
+
+describe('seek (US-004): pure helpers', () => {
+  it('positionAt inverts recordTimeAt, also inside a compressed gap', () => {
+    const tl = buildTimeline(
+      [
+        rec('s', T0, 'SessionStart'),
+        rec('s', T0 + 1_000, 'Stop'),
+        rec('s', T0 + 61_000, 'UserPromptSubmit'),
+        rec('s', T0 + 61_000, 'Stop')
+      ],
+      false
+    )
+    expect(positionAt(tl, T0 - 5)).toBe(0)
+    expect(positionAt(tl, T0 + 500)).toBe(500)
+    expect(positionAt(tl, T0 + 31_000)).toBe(1_000 + REPLAY_GAP_CAP_MS / 2)
+    expect(positionAt(tl, T0 + 61_000)).toBe(11_000)
+    expect(positionAt(tl, T0 + 99_000)).toBe(11_000)
+    for (const p of [0, 250, 1_000, 3_333, 10_999, 11_000]) {
+      expect(positionAt(tl, recordTimeAt(tl, p))).toBeCloseTo(p, 9)
+    }
+  })
+
+  it('thinMarks keeps ≤ cap values, evenly, first and last kept, ascending', () => {
+    expect(thinMarks([1, 2, 3], 5)).toEqual([1, 2, 3])
+    const many = Array.from({ length: 1_000 }, (_, i) => i * 10)
+    const thin = thinMarks(many)
+    expect(thin).toHaveLength(REPLAY_MAX_MARKS)
+    expect(thin[0]).toBe(0)
+    expect(thin.at(-1)).toBe(9_990)
+    expect(thin.every((v, i) => i === 0 || v > thin[i - 1]!)).toBe(true)
+  })
+
+  it('prepareTimeline: a checkpoint every 500 events equal to the straight fold', async () => {
+    const records = busySession(REPLAY_CHECKPOINT_EVERY * 3 + 17)
+    const tl = buildTimeline(records, false)
+    const prepared = (await prepareTimeline(tl))!
+    expect(prepared.checkpoints.map((c) => c.applied)).toEqual([0, 500, 1_000, 1_500])
+    const { foldEvent } = await import('../../src/main/replay/controller')
+    const { initialState } = await import('../../src/main/state/reducer')
+    let state = initialState()
+    for (let i = 0; i < 1_000; i++) state = foldEvent(state, tl.events[i]!)
+    expect(prepared.checkpoints[2]!.state).toEqual(state)
+    // A pause answering false abandons the fold.
+    const big = buildTimeline(busySession(REPLAY_PREPARE_CHUNK + 10), false)
+    expect(await prepareTimeline(big, async () => false)).toBeUndefined()
+  })
+})
+
+describe('seek (US-004): marks', () => {
+  it('one mark per approval wait (the reducer rule), not per prompt', async () => {
+    const tl = buildTimeline(
+      [
+        rec('s1', T0, 'SessionStart'),
+        rec('s1', T0 + 1_000, 'PreToolUse', { tool: 'Bash', u: 'b1' }),
+        rec('s1', T0 + 2_000, 'Notification', { n: 'permission_prompt' }),
+        // A second prompt during the same wait merges into it: no mark.
+        rec('s1', T0 + 3_000, 'Notification', { n: 'permission_prompt' }),
+        rec('s1', T0 + 4_000, 'Stop'),
+        rec('s1', T0 + 5_000, 'UserPromptSubmit'),
+        rec('s1', T0 + 6_000, 'PreToolUse', { tool: 'Bash', u: 'b2' }),
+        rec('s1', T0 + 7_000, 'Notification', { n: 'permission_prompt' }),
+        // Not an approval wait.
+        rec('s1', T0 + 8_000, 'Notification', { n: 'idle_prompt' }),
+        rec('s1', T0 + 9_000, 'Stop')
+      ],
+      false
+    )
+    expect((await prepareTimeline(tl))!.marks).toEqual([2_000, 7_000])
+  })
+
+  it('marks are capped at REPLAY_MAX_MARKS, spread over the whole session, same in every frame', async () => {
+    const records: ReplayRecord[] = [rec('s1', T0, 'SessionStart')]
+    for (let i = 0; i < 600; i++) {
+      const t = T0 + 1_000 + i * 3_000
+      records.push(rec('s1', t, 'Notification', { n: 'permission_prompt' }))
+      records.push(rec('s1', t + 1_000, 'Stop'))
+    }
+    const { h, me } = await started(records)
+    const marks = last(h).marks
+    expect(marks).toHaveLength(REPLAY_MAX_MARKS)
+    expect(marks[0]).toBe(1_000)
+    expect(marks.at(-1)).toBe(1_000 + 599 * 3_000)
+    expect(marks.every((v, i) => i === 0 || v > marks[i - 1]!)).toBe(true)
+    h.controller.seek(me, 900_000)
+    h.clock.advance(100)
+    expect(last(h).marks).toEqual(marks)
+  })
+})
+
+describe('seek (US-004): controller', () => {
+  const records = busySession(REPLAY_CHECKPOINT_EVERY * 4 + 123)
+  const tl = buildTimeline(records, false)
+  const duration = tl.end - tl.start
+
+  it('the state after a seek equals a straight play to that time (0, end, checkpoint edges, gaps)', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    const at = (i: number): number => tl.times[i]! - tl.start
+    const offsets = [
+      0,
+      duration,
+      at(499),
+      at(500),
+      at(500) - 1,
+      at(999),
+      at(1_000),
+      at(1_500) + 1,
+      at(1_999),
+      at(2_000),
+      duration - 1,
+      // Inside a 45 s gap (compressed) and inside a 7 min gap (stale on tick).
+      at(97) - 20_000,
+      at(401) - 100_000,
+      duration / 3,
+      // Backwards after forwards, and a short forward step from the replay's own fold.
+      at(12),
+      at(12) + 2_000
+    ]
+    for (const offset of offsets) {
+      // Seeks are applied at most once per push interval (RP-US004-L1).
+      h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+      expect(h.controller.seek(me, offset)).toBe(true)
+      const frame = h.controller.current()!
+      expect(frame.t).toBeCloseTo(tl.start + offset, 6)
+      expect(frame.state).toEqual(await straightAt(records, frame.t))
+      expect(frame.playing).toBe(false)
+    }
+  })
+
+  it('a seek equals what playback showed at the same point', async () => {
+    const played = await started(records)
+    played.h.controller.setSpeed(played.me, 16)
+    const sought = await started(records)
+    sought.h.controller.pause(sought.me)
+    for (let k = 0; k < 6; k++) {
+      played.h.clock.advance(7_300)
+      const frame = played.h.controller.current()!
+      sought.h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+      sought.h.controller.seek(sought.me, frame.t - frame.start)
+      const after = sought.h.controller.current()!
+      expect(after.t).toBeCloseTo(frame.t, 6)
+      expect(after.state).toEqual(frame.state)
+    }
+  })
+
+  it('clamps to [0, end - start]', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    h.controller.seek(me, -1e12)
+    expect(h.controller.current()!.t).toBe(tl.start)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    h.controller.seek(me, Number.MAX_VALUE)
+    expect(h.controller.current()!.t).toBe(tl.end)
+    expect(h.controller.current()!.playing).toBe(false)
+  })
+
+  it('paused stays paused (no frames after the seek frame)', async () => {
+    const { h, me } = await started(records)
+    h.clock.advance(1_000)
+    h.controller.pause(me)
+    h.clock.advance(500)
+    const before = h.frames.length
+    expect(h.controller.seek(me, 60_000)).toBe(true)
+    // Idle long enough: the frame goes out at once.
+    expect(h.frames).toHaveLength(before + 1)
+    expect(last(h)).toMatchObject({ playing: false })
+    expect(last(h).t).toBeCloseTo(tl.start + 60_000, 6)
+    expect(h.clock.pending()).toBe(0)
+    h.clock.advance(10_000)
+    expect(h.frames).toHaveLength(before + 1)
+  })
+
+  it('playing keeps playing from the new point; the seek frame comes within one push interval', async () => {
+    const { h, me } = await started(records)
+    h.clock.advance(1_050)
+    const target = tl.times[600]! - tl.start
+    expect(h.controller.seek(me, target)).toBe(true)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS - 1)
+    // The pushed frame is the seek's (the next playback frame is 100 ms after the seek).
+    expect(last(h).t).toBeCloseTo(tl.start + target, 6)
+    expect(last(h).playing).toBe(true)
+    h.clock.advance(1_001)
+    const frame = h.controller.current()!
+    expect(frame.playing).toBe(true)
+    expect(frame.t).toBeGreaterThan(tl.start + target)
+    expect(frame.state).toEqual(await straightAt(records, frame.t))
+  })
+
+  it('seeking to (or past) the end while playing ends as a normal end; play then restarts', async () => {
+    const { h, me } = await started(records)
+    h.clock.advance(300)
+    h.controller.seek(me, duration + 5_000)
+    h.clock.advance(100)
+    expect(last(h)).toMatchObject({ playing: false, t: tl.end })
+    expect(h.clock.pending()).toBe(0)
+    expect(h.ended).toEqual([])
+    expect(h.controller.active()).toBe(true)
+    expect(h.controller.play(me)).toBe(true)
+    h.clock.advance(100)
+    expect(last(h).playing).toBe(true)
+    expect(last(h).t).toBeLessThan(tl.start + 1_000)
+  })
+
+  it('owner only; false with no replay', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    const t = h.controller.current()!.t
+    expect(h.controller.seek(owner('other'), 60_000)).toBe(false)
+    expect(h.controller.current()!.t).toBe(t)
+    h.controller.stop(me)
+    expect(h.controller.seek(me, 60_000)).toBe(false)
+  })
+
+  it('a start ended while its checkpoints are prepared is dropped', async () => {
+    writeDay(DAY, busySession(REPLAY_PREPARE_CHUNK * 2 + 10))
+    const ended: ReplayEndReason[] = []
+    let controller: ReplayController<Owner> | undefined
+    let yields = 0
+    controller = createReplayController<Owner>({
+      dir,
+      resolve: () => listing('s1', [DAY]),
+      output: { state: () => {}, ended: (_o, reason) => ended.push(reason) },
+      yieldToLoop: async () => {
+        yields++
+        controller!.end('deleted')
+      }
+    })
+    expect(await controller.start(1, owner())).toEqual({ ok: false, error: 'invalid' })
+    expect(yields).toBe(1)
+    expect(ended).toEqual(['deleted'])
+    expect(controller.active()).toBe(false)
+    controller = undefined
+  })
+})
+
+describe('seek (US-004 T3): play intent at the end (QA-US004-m2), coalescing (RP-US004-L1)', () => {
+  const records = busySession(REPLAY_CHECKPOINT_EVERY * 2 + 7)
+  const tl = buildTimeline(records, false)
+  const duration = tl.end - tl.start
+
+  it('playing: a seek to the end shows the normal end frame; a seek back plays on from there', async () => {
+    const { h, me } = await started(records)
+    h.clock.advance(300)
+    h.controller.seek(me, duration)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    expect(last(h)).toMatchObject({ playing: false, t: tl.end })
+    // Held there: no frames, no timers (the end frame stays).
+    h.clock.advance(5_000)
+    expect(last(h)).toMatchObject({ playing: false, t: tl.end })
+    const target = tl.times[300]! - tl.start
+    h.controller.seek(me, target)
+    expect(h.controller.current()!).toMatchObject({ playing: true })
+    h.clock.advance(1_000)
+    const frame = h.controller.current()!
+    expect(frame.playing).toBe(true)
+    expect(frame.t).toBeGreaterThan(tl.start + target)
+    expect(frame.state).toEqual(await straightAt(records, frame.t))
+  })
+
+  it('pause or play drop the intent; a natural end keeps none', async () => {
+    const target = tl.times[300]! - tl.start
+    // Pause at the end (what the renderer sends when the user seeks from the end hold).
+    const a = await started(records)
+    a.h.controller.seek(a.me, duration)
+    a.h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    expect(a.h.controller.pause(a.me)).toBe(true)
+    a.h.controller.seek(a.me, target)
+    a.h.clock.advance(1_000)
+    expect(a.h.controller.current()!).toMatchObject({ playing: false })
+    expect(a.h.controller.current()!.t).toBeCloseTo(tl.start + target, 6)
+    // Paused from the start: a seek to the end and back stays paused.
+    const b = await started(records)
+    b.h.controller.pause(b.me)
+    b.h.controller.seek(b.me, duration)
+    b.h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    b.h.controller.seek(b.me, target)
+    b.h.clock.advance(1_000)
+    expect(b.h.controller.current()!).toMatchObject({ playing: false })
+    // Played to the end at 16×: a seek back stays paused (the replay ended).
+    const c = await started(records)
+    c.h.controller.setSpeed(c.me, 16)
+    for (let i = 0; i < 400 && c.h.controller.current()!.playing; i++) c.h.clock.advance(1_000)
+    expect(c.h.controller.current()!).toMatchObject({ playing: false, t: tl.end })
+    c.h.controller.seek(c.me, target)
+    c.h.clock.advance(1_000)
+    expect(c.h.controller.current()!).toMatchObject({ playing: false })
+  })
+
+  it('a tight loop of 1000 seeks applies the first at once and the last after the interval', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    const before = h.frames.length
+    const at = (i: number): number => tl.times[i]! - tl.start
+    // Alternating between two points 499 events past a checkpoint (the costliest folds).
+    const targets = Array.from({ length: 1_000 }, (_, i) => at(i % 2 ? 499 : 999))
+    targets[999] = at(777)
+    let applied = 0
+    let lastT = h.controller.current()!.t
+    for (const target of targets) {
+      expect(h.controller.seek(me, target)).toBe(true)
+      const t = h.controller.current()!.t
+      if (t !== lastT) applied++
+      lastT = t
+    }
+    // Only the first moved the replay; the latest waits for the interval.
+    expect(applied).toBe(1)
+    expect(h.controller.current()!.t).toBeCloseTo(tl.start + targets[0]!, 6)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    const frame = h.controller.current()!
+    expect(frame.t).toBeCloseTo(tl.start + at(777), 6)
+    expect(frame.state).toEqual(await straightAt(records, frame.t))
+    expect(last(h).t).toBe(frame.t)
+    // Two frames for 1000 seeks (the first, then the last).
+    expect(h.frames.length - before).toBeLessThanOrEqual(2)
+    expect(h.clock.pending()).toBe(0)
+  })
+
+  it("while a seek waits, playback frames are held: the next frame is the seek's", async () => {
+    const { h, me } = await started(records)
+    h.clock.advance(1_000)
+    const first = at0(tl, 200)
+    const second = at0(tl, 800)
+    h.controller.seek(me, first)
+    h.clock.advance(10)
+    h.controller.seek(me, second)
+    const before = h.frames.length
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS - 10)
+    const pushed = h.frames.slice(before).map((f) => f.push)
+    expect(pushed.length).toBeGreaterThan(0)
+    expect(pushed[0]!.t).toBeCloseTo(tl.start + second, 6)
+    expect(pushed[0]!.playing).toBe(true)
+  })
+
+  it('a seek waiting when the replay ends or is replaced is dropped', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    h.controller.seek(me, 1_000)
+    h.controller.seek(me, 2_000)
+    h.controller.stop(me)
+    expect(h.clock.pending()).toBe(0)
+    h.clock.advance(1_000)
+    expect(h.errors).toEqual([])
+  })
+})
+
+const at0 = (tl: ReturnType<typeof buildTimeline>, i: number): number => tl.times[i]! - tl.start
+
+describe('seek perf (AC2): 2 h / 10k-event session', () => {
+  it('a seek (fold from the nearest checkpoint + frame) stays far below 200 ms', async () => {
+    // 10 000 events, 720 ms apart = 2 h.
+    const records = busySession(10_000, 720).map((r, i) => ({ ...r, t: T0 + i * 720 }))
+    writeDay(DAY, records)
+    const h = harness()
+    h.listed.set(1, listing('s1', [DAY]))
+    const me = owner()
+    const startedAt = performance.now()
+    await h.controller.start(1, me)
+    const startMs = performance.now() - startedAt
+    h.controller.pause(me)
+    const tl = buildTimeline(records, false)
+    expect(tl.end - tl.start).toBe(9_999 * 720)
+    // The worst case folds 499 events from a checkpoint; plus random points, back and forth.
+    const targets = [
+      ...Array.from({ length: 19 }, (_, k) => tl.times[k * 500 + 499]! - tl.start),
+      ...Array.from({ length: 60 }, (_, k) => ((k * 7_919) % 100) / 100).map(
+        (f) => f * (tl.end - tl.start)
+      )
+    ]
+    let max = 0
+    let total = 0
+    for (const target of targets) {
+      const t0 = performance.now()
+      h.controller.seek(me, target)
+      // The frame the seek pushes (built here so the cost includes it).
+      const frame = h.controller.current()!
+      const spent = performance.now() - t0
+      max = Math.max(max, spent)
+      total += spent
+      expect(frame.t).toBeCloseTo(tl.start + target, 6)
+      h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+      expect(last(h).t).toBe(frame.t)
+    }
+    // Measured on the dev machine: see .10x/decisions/sde/replay.md (US-004 T1).
+    if (process.env.PIXEL_REPORT_PERF) {
+      console.log(
+        `seek: max ${max.toFixed(2)} ms, mean ${(total / targets.length).toFixed(2)} ms, start ${startMs.toFixed(1)} ms`
+      )
+    }
+    expect(max).toBeLessThan(50)
+    expect(startMs).toBeLessThan(2_000)
   })
 })

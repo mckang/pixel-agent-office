@@ -2,8 +2,11 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import { REPLAY_SPEEDS } from '../../shared/types'
 import {
   barView,
+  fractionAtClientX,
   LIVE_BANNER_TEXT,
   liveApprovalWaiting,
+  offsetAtFraction,
+  seekKeyStep,
   TRUNCATED_TEXT,
   type BarView
 } from './replayBarModel'
@@ -12,31 +15,110 @@ import { barShown } from './replaySession'
 import { replaySession } from './sharedReplaySession'
 import { stateFeed } from './sharedStateFeed'
 
+/** Whether keys typed at `target` belong to it (text fields, selects, editable content). */
+function inTextEntry(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"]') !==
+      null
+  )
+}
+
 /**
- * Where the replay is along the recording, with the approval prompts marked. Read-only in
- * US-003; US-004 replaces it with a scrubber (same props).
+ * The replay scrubber (US-004): where the replay is along the recording, with approval-wait
+ * marks. Click or drag (pointer capture) to seek — the thumb follows the pointer at once, seeks
+ * go to main ~10/s plus one on release, then the thumb snaps to the frames. Home / End jump to
+ * the start / end; ←/→ (±10 s) are handled for the whole bar by `ReplayBarBody`.
  */
-export function ReplayTimeline({ view }: { view: BarView }): React.JSX.Element {
+export function ReplayTimeline({
+  view,
+  onDrag,
+  onSeek
+}: {
+  view: BarView
+  /** The pointer's position while dragging (undefined when the drag ends). */
+  onDrag: (offset: number | undefined) => void
+  onSeek: (offset: number, final: boolean) => void
+}): React.JSX.Element {
+  const trackRef = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ pointerId: number; offset: number } | null>(null)
+
+  const offsetAt = (clientX: number): number => {
+    const rect = trackRef.current?.getBoundingClientRect()
+    if (!rect) return 0
+    return offsetAtFraction(fractionAtClientX(clientX, rect.left, rect.width), view.totalMs)
+  }
+  const move = (offset: number): void => {
+    if (drag.current) drag.current.offset = offset
+    onDrag(offset)
+    onSeek(offset, false)
+  }
+  const finish = (): void => {
+    const current = drag.current
+    if (!current) return
+    drag.current = null
+    onDrag(undefined)
+    onSeek(current.offset, true)
+  }
+
   return (
     <div
       className="replay-timeline"
-      role="progressbar"
+      role="slider"
+      tabIndex={0}
       aria-label="Replay position"
+      aria-orientation="horizontal"
       aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.round(view.progress * 100)}
+      aria-valuemax={Math.floor(view.totalMs / 1000)}
+      aria-valuenow={Math.floor(view.elapsedMs / 1000)}
       aria-valuetext={view.label}
       data-testid="replay-progress"
+      data-frame-ms={Math.round(view.frameMs)}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || view.totalMs <= 0) return
+        // No text selection / native drag; keep the keyboard on the scrubber.
+        event.preventDefault()
+        event.currentTarget.focus()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        drag.current = { pointerId: event.pointerId, offset: 0 }
+        move(offsetAt(event.clientX))
+      }}
+      onPointerMove={(event) => {
+        if (drag.current?.pointerId !== event.pointerId) return
+        const offset = offsetAt(event.clientX)
+        if (offset !== drag.current.offset) move(offset)
+      }}
+      onPointerUp={(event) => {
+        if (drag.current?.pointerId !== event.pointerId) return
+        drag.current.offset = offsetAt(event.clientX)
+        finish()
+      }}
+      onPointerCancel={finish}
+      onLostPointerCapture={finish}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          onSeek(event.key === 'Home' ? 0 : view.totalMs, true)
+        }
+      }}
     >
-      <div className="replay-timeline-fill" style={{ width: `${view.progress * 100}%` }} />
-      {view.marks.map((at, i) => (
+      <div className="replay-timeline-track" ref={trackRef}>
+        <div className="replay-timeline-fill" style={{ width: `${view.progress * 100}%` }} />
+        {view.marks.map((at, i) => (
+          <span
+            key={i}
+            className="replay-timeline-mark"
+            style={{ left: `${at * 100}%` }}
+            data-testid="replay-mark"
+          />
+        ))}
         <span
-          key={i}
-          className="replay-timeline-mark"
-          style={{ left: `${at * 100}%` }}
-          data-testid="replay-mark"
+          className="replay-timeline-thumb"
+          style={{ left: `${view.progress * 100}%` }}
+          data-testid="replay-thumb"
         />
-      ))}
+      </div>
     </div>
   )
 }
@@ -53,13 +135,36 @@ function ReplayBarBody({
 }): React.JSX.Element {
   const status = useReplayStatus()
   const session = replaySession()
-  const view = barView(status.frame)
+  // The pointer while dragging, else a seek on its way, else the frame (US-004).
+  const [dragMs, setDragMs] = useState<number | undefined>(undefined)
+  const view = barView(status.frame, dragMs ?? status.seekTo)
   const barRef = useRef<HTMLDivElement>(null)
   const playRef = useRef<HTMLButtonElement>(null)
   const [liveWaiting, setLiveWaiting] = useState(false)
 
   // AC4: the banner follows the LIVE state only (the shared live feed, never the replay frame).
   useEffect(() => stateFeed().subscribe((state) => setLiveWaiting(liveApprovalWaiting(state))), [])
+
+  // AC1: ←/→ step ±10 s anywhere in the window while replaying, except in text fields; other
+  // keys (Esc, the drawer shortcut) are left to their handlers.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      const delta = seekKeyStep({
+        key: event.key,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        defaultPrevented: event.defaultPrevented,
+        inTextEntry: inTextEntry(event.target)
+      })
+      if (delta === undefined) return
+      event.preventDefault()
+      replaySession().step(delta)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
 
   // Focus moves to the bar when replay starts and back when it ends (if it was still inside).
   useEffect(() => {
@@ -113,10 +218,22 @@ function ReplayBarBody({
           </button>
         ))}
       </div>
-      <span className="replay-time" data-testid="replay-time">
+      {/* A stable width (monospace: elapsed never wider than the total) so the scrubber does
+          not move under the pointer when a seek changes the elapsed text (US-004). Only while
+          the scrubber is shown: styles.css drops it when the scrubber yields to the live banner
+          in a narrow bar (QA-US004-m3). */}
+      <span
+        className="replay-time"
+        style={{ '--replay-time-min': `${view.total.length * 2 + 3}ch` } as React.CSSProperties}
+        data-testid="replay-time"
+      >
         {view.elapsed} / {view.total}
       </span>
-      <ReplayTimeline view={view} />
+      <ReplayTimeline
+        view={view}
+        onDrag={setDragMs}
+        onSeek={(offset, final) => session.seek(offset, final)}
+      />
       {view.truncated && (
         <span className="replay-truncated" data-testid="replay-truncated">
           {TRUNCATED_TEXT}
@@ -148,8 +265,8 @@ function ReplayBarBody({
 /**
  * The bottom replay bar (replay US-003, ADR-012 decision 7): mounted only while this window
  * replays a recording. Play / pause, speed 1× / 4× / 16×, elapsed / total (real recording time),
- * the position with approval marks, "Back to live", and a "Live: approval waiting" banner from
- * the live state (click → live). `fallbackFocusRef` takes the focus on exit when the element
+ * the scrubber with approval-wait marks (US-004: click / drag / ←→ seek), "Back to live", and a
+ * "Live: approval waiting" banner from the live state (click → live). `fallbackFocusRef` takes the focus on exit when the element
  * that had it before the replay is gone or hidden (e.g. a History row in the closed drawer).
  */
 export function ReplayBar({

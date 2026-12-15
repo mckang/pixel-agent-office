@@ -11,9 +11,17 @@
 // buffers, the tray, notifications, mutes or the recorder. Its state is its own; frames leave
 // only through `output`, to the window that started the replay.
 //
-// Seek-ready (US-004): the fold of events ("folded") is kept apart from the frame state (folded
-// plus `tick` at the position), and a checkpoint of the fold is kept every REPLAY_CHECKPOINT_EVERY
-// events, so `stateAt(t)` (and a later seek) folds from the nearest checkpoint.
+// Seek (US-004): the fold of events ("folded") is kept apart from the frame state (folded plus
+// `tick` at the position). At start the whole session is folded once (in chunks, yielding to the
+// event loop) into a checkpoint every REPLAY_CHECKPOINT_EVERY events and the approval-wait marks;
+// `seek` and `stateAt` then fold at most REPLAY_CHECKPOINT_EVERY - 1 events from the nearest
+// checkpoint, never from the start.
+// Seeks are coalesced (RP-US004-L1): at most one is applied per REPLAY_PUSH_INTERVAL_MS — the
+// first at once, the latest of the rest when the interval is over — so a flood of seeks costs
+// main at most ~10 folds per second. Play intent (QA-US004-m2): a seek that lands at the end of
+// a playing replay stops there like a normal end (frame `playing: false`, `t === end`) but keeps
+// the intent to play, so a later seek back (a drag that touched the end and came back) plays on
+// from there. play / pause / a natural end drop that intent.
 import type {
   IngestEvent,
   OfficeState,
@@ -36,8 +44,10 @@ export const REPLAY_GAP_CAP_MS = 10_000
 export const REPLAY_PUSH_INTERVAL_MS = 100
 /** A checkpoint of the fold every this many events (US-004 seek). */
 export const REPLAY_CHECKPOINT_EVERY = 500
-/** Approval marks sent with each frame (the first ones). */
-export const REPLAY_MAX_MARKS = 1_000
+/** Approval-wait marks sent with each frame; more are thinned evenly (first and last kept). */
+export const REPLAY_MAX_MARKS = 200
+/** Events folded between two yields to the event loop while preparing checkpoints at start. */
+export const REPLAY_PREPARE_CHUNK = 5_000
 /** Real time one frame may advance at most (a stalled main thread or sleep does not jump). */
 export const REPLAY_MAX_FRAME_MS = 1_000
 
@@ -66,6 +76,8 @@ export interface ReplayControllerOptions<C> {
   maxEvents?: number
   /** Called when a frame or a load throws (the replay then ends with `error`). */
   onError?: (error: unknown) => void
+  /** Tests: how the checkpoint fold at start yields to the event loop (default setImmediate). */
+  yieldToLoop?: () => Promise<void>
 }
 
 export interface ReplayController<C> {
@@ -77,6 +89,16 @@ export interface ReplayController<C> {
   pause: (owner: C) => boolean
   /** The caller validates `speed` (`isReplaySpeed`). */
   setSpeed: (owner: C, speed: ReplaySpeed) => boolean
+  /**
+   * Moves `owner`'s replay to `offset` ms after the session's first event (record time, the
+   * same base as `marks`; elapsed = `t - start` in frames), clamped to [0, end - start]. Keeps
+   * play / pause; a playing replay continues from there (at the end it stops, as at a normal
+   * end, but a later seek back before any play / pause plays on). Pushes the new frame (through
+   * the push throttle). Coalesced: at most one seek is applied per REPLAY_PUSH_INTERVAL_MS (the
+   * first at once, the latest at the end of the interval); true at once either way. The caller
+   * validates `offset` (finite number). False when `owner` has no replay.
+   */
+  seek: (owner: C, offset: number) => boolean
   /** Ends the replay whoever owns it (delete-all, quit). */
   end: (reason: ReplayEndReason) => void
   /** `owner`'s window closed or its page navigated: its replay (or pending start) ends. */
@@ -125,12 +147,11 @@ export interface ReplayTimeline {
   start: number
   end: number
   truncated: boolean
-  marks: number[]
 }
 
 /**
  * Builds the timeline from a session's records in read order: stable sort by time (ties keep
- * read order: (t, seq)), gaps capped for playback, approval marks.
+ * read order: (t, seq)), gaps capped for playback.
  */
 export function buildTimeline(records: ReplayRecord[], truncated: boolean): ReplayTimeline {
   const sorted = records
@@ -144,16 +165,19 @@ export function buildTimeline(records: ReplayRecord[], truncated: boolean): Repl
     if (i > 0) offset += Math.min(times[i]! - times[i - 1]!, REPLAY_GAP_CAP_MS)
     offsets.push(offset)
   }
-  const start = times[0] ?? 0
-  const marks: number[] = []
-  for (const event of events) {
-    if (marks.length >= REPLAY_MAX_MARKS) break
-    if (event.kind === 'Notification' && event.notificationType === 'permission_prompt') {
-      const mark = event.receivedAt - start
-      if (marks.at(-1) !== mark) marks.push(mark)
-    }
+  return { events, times, offsets, start: times[0] ?? 0, end: times.at(-1) ?? 0, truncated }
+}
+
+/** At most `cap` values, evenly spread over `values` (first and last kept). */
+export function thinMarks(values: readonly number[], cap = REPLAY_MAX_MARKS): number[] {
+  if (values.length <= cap) return [...values]
+  if (cap <= 1) return values.slice(0, cap)
+  const out: number[] = []
+  for (let k = 0; k < cap; k++) {
+    const value = values[Math.round((k * (values.length - 1)) / (cap - 1))]!
+    if (out.at(-1) !== value) out.push(value)
   }
-  return { events, times, offsets, start, end: times.at(-1) ?? 0, truncated, marks }
+  return out
 }
 
 /** Index of the last offset ≤ `position` (-1 when none). */
@@ -187,10 +211,70 @@ export function recordTimeAt(timeline: ReplayTimeline, position: number): number
   return times[i]! + ((position - offsets[i]!) * (times[i + 1]! - times[i]!)) / span
 }
 
-interface Checkpoint {
+/**
+ * Playback position of record time `time` (the inverse of `recordTimeAt`): linear inside a
+ * (possibly compressed) gap, 0 before the first event, the duration at or after the last.
+ */
+export function positionAt(timeline: ReplayTimeline, time: number): number {
+  const { offsets, times } = timeline
+  const i = lastAtOrBefore(times, time)
+  if (i < 0) return 0
+  if (i >= times.length - 1) return offsets.at(-1) ?? 0
+  // times[i] ≤ time < times[i + 1], so the span is positive.
+  const span = times[i + 1]! - times[i]!
+  return offsets[i]! + ((time - times[i]!) * (offsets[i + 1]! - offsets[i]!)) / span
+}
+
+export interface Checkpoint {
   /** Events applied. */
   applied: number
   state: OfficeState
+}
+
+/** A session folded once: a checkpoint every REPLAY_CHECKPOINT_EVERY events, and the marks. */
+export interface PreparedTimeline {
+  /** `checkpoints[k].applied === k * REPLAY_CHECKPOINT_EVERY`; the first is the initial state. */
+  checkpoints: Checkpoint[]
+  /**
+   * Approval-wait starts, ms after `start`, ascending, deduped, at most REPLAY_MAX_MARKS
+   * (thinned evenly): wherever the reducer gives a session a new `waitingSince` (a wait for
+   * approval begins; a second prompt during the same wait merges into it, as live).
+   */
+  marks: number[]
+}
+
+/** Adds a mark for each approval wait `next` holds that `previous` did not (a new `waitingSince`). */
+function waitStarts(previous: OfficeState, next: OfficeState, start: number, out: number[]): void {
+  if (next === previous) return
+  for (const id of Object.keys(next.sessions)) {
+    const since = next.sessions[id]!.waitingSince
+    if (since === undefined || previous.sessions[id]?.waitingSince === since) continue
+    const mark = since - start
+    if (out.at(-1) !== mark) out.push(mark)
+  }
+}
+
+/**
+ * Folds the whole timeline once with `foldEvent` (the same steps playback takes), keeping a
+ * checkpoint every REPLAY_CHECKPOINT_EVERY events and the approval-wait marks. `pause` is
+ * awaited every REPLAY_PREPARE_CHUNK events; it returning false abandons the fold (undefined).
+ */
+export async function prepareTimeline(
+  timeline: ReplayTimeline,
+  pause: () => Promise<boolean> = async () => true
+): Promise<PreparedTimeline | undefined> {
+  const { events, start } = timeline
+  let state = initialState()
+  const checkpoints: Checkpoint[] = [{ applied: 0, state }]
+  const marks: number[] = []
+  for (let i = 0; i < events.length; i++) {
+    if (i > 0 && i % REPLAY_PREPARE_CHUNK === 0 && !(await pause())) return undefined
+    const next = foldEvent(state, events[i]!)
+    waitStarts(state, next, start, marks)
+    state = next
+    if ((i + 1) % REPLAY_CHECKPOINT_EVERY === 0) checkpoints.push({ applied: i + 1, state })
+  }
+  return { checkpoints, marks: thinMarks(marks) }
 }
 
 interface Replay<C> {
@@ -203,10 +287,16 @@ interface Replay<C> {
   applied: number
   folded: OfficeState
   checkpoints: Checkpoint[]
+  marks: number[]
   playing: boolean
   speed: ReplaySpeed
   /** Real time of the last advance (while playing). */
   lastReal: number
+  /**
+   * Stopped at the end by a seek while playing: a seek back before the end plays on
+   * (QA-US004-m2). Dropped by play / pause.
+   */
+  resumeOnSeek: boolean
 }
 
 const defaultTimers: ReplayTimers = {
@@ -227,6 +317,8 @@ export function createReplayController<C>(
   const maxEvents = options.maxEvents ?? REPLAY_MAX_EVENTS
   const { output } = options
   const onError = options.onError ?? (() => {})
+  const yieldToLoop =
+    options.yieldToLoop ?? (() => new Promise<void>((resolve) => setImmediate(resolve)))
 
   let replay: Replay<C> | undefined
   /** A start whose load is running: superseded by a later start, or dropped by end/ownerGone. */
@@ -235,12 +327,19 @@ export function createReplayController<C>(
   let frameTimer: unknown
   let pushTimer: unknown
   let lastPushAt = -Infinity
+  /** RP-US004-L1: the latest seek waiting for the interval to pass, and when one was applied. */
+  let seekTimer: unknown
+  let pendingSeek: number | undefined
+  let lastSeekAt = -Infinity
 
   const clearTimers = (): void => {
     if (frameTimer !== undefined) timers.clearTimeout(frameTimer)
     if (pushTimer !== undefined) timers.clearTimeout(pushTimer)
+    if (seekTimer !== undefined) timers.clearTimeout(seekTimer)
     frameTimer = undefined
     pushTimer = undefined
+    seekTimer = undefined
+    pendingSeek = undefined
   }
 
   const safeEnded = (owner: C, reason: ReplayEndReason): void => {
@@ -273,19 +372,39 @@ export function createReplayController<C>(
     finish('error')
   }
 
-  /** Folds events up to playback `position` into the current replay. */
+  /** Folds events up to playback `position` into the current replay (forward only). */
   const foldTo = (current: Replay<C>, position: number): void => {
     const { events, offsets } = current.timeline
     while (current.applied < events.length && offsets[current.applied]! <= position) {
       current.folded = foldEvent(current.folded, events[current.applied]!)
       current.applied++
-      if (current.applied % REPLAY_CHECKPOINT_EVERY === 0) {
-        const last = current.checkpoints.at(-1)
-        if (!last || last.applied < current.applied) {
-          current.checkpoints.push({ applied: current.applied, state: current.folded })
-        }
-      }
     }
+    current.position = position
+  }
+
+  /**
+   * The fold of the first `count` events: from the nearest checkpoint ≤ count, or from the
+   * replay's own fold when that is nearer (a short seek forward).
+   */
+  const foldedAt = (current: Replay<C>, count: number): OfficeState => {
+    const { checkpoints, timeline } = current
+    const checkpoint =
+      checkpoints[Math.min(Math.floor(count / REPLAY_CHECKPOINT_EVERY), checkpoints.length - 1)]!
+    let applied = checkpoint.applied
+    let state = checkpoint.state
+    if (current.applied <= count && current.applied > applied) {
+      applied = current.applied
+      state = current.folded
+    }
+    for (let i = applied; i < count; i++) state = foldEvent(state, timeline.events[i]!)
+    return state
+  }
+
+  /** Moves the replay to playback `position`, as if it had played there. */
+  const moveTo = (current: Replay<C>, position: number): void => {
+    const count = lastAtOrBefore(current.timeline.offsets, position) + 1
+    current.folded = foldedAt(current, count)
+    current.applied = count
     current.position = position
   }
 
@@ -303,14 +422,15 @@ export function createReplayController<C>(
       playing: current.playing,
       speed: current.speed,
       truncated: current.timeline.truncated,
-      marks: [...current.timeline.marks]
+      marks: [...current.marks]
     }
   }
 
   const pushNow = (): void => {
     pushTimer = undefined
     const current = replay
-    if (!current) return
+    // A seek is waiting: its own push follows, so the renderer's next frame is the seek's.
+    if (!current || seekTimer !== undefined) return
     lastPushAt = now()
     try {
       output.state(current.owner, frameOf(current))
@@ -359,6 +479,38 @@ export function createReplayController<C>(
     }
     requestPush()
     scheduleFrame()
+  }
+
+  /** Moves `current` to `offset` (ms after start) now and pushes; false if the fold failed. */
+  const applySeek = (current: Replay<C>, offset: number): boolean => {
+    lastSeekAt = now()
+    const { timeline } = current
+    const time = timeline.start + Math.min(Math.max(offset, 0), timeline.end - timeline.start)
+    const duration = durationOf(timeline)
+    try {
+      moveTo(current, Math.min(duration, positionAt(timeline, time)))
+    } catch (error) {
+      fail(error)
+      return false
+    }
+    if (current.playing || current.resumeOnSeek) {
+      // The virtual clock continues from here; at the end it stops, as a normal end would, but
+      // keeps the intent to play for a seek back.
+      current.lastReal = now()
+      current.playing = current.position < duration
+      current.resumeOnSeek = !current.playing && duration > 0
+    }
+    scheduleFrame()
+    requestPush()
+    return true
+  }
+
+  function seekLater(): void {
+    seekTimer = undefined
+    const current = replay
+    const offset = pendingSeek
+    pendingSeek = undefined
+    if (current && offset !== undefined) applySeek(current, offset)
   }
 
   const owned = (owner: C): Replay<C> | undefined =>
@@ -413,20 +565,30 @@ export function createReplayController<C>(
       }
       // Superseded by a later start, or ended meanwhile (delete, quit, window gone).
       if (pending?.generation !== mine) return { ok: false, error: 'invalid' }
-      pending = undefined
       if (loaded.refused || loaded.records.length === 0) {
+        pending = undefined
         const error = loaded.refused ? 'error' : 'invalid'
         safeEnded(owner, error)
         return { ok: false, error }
       }
       let timeline: ReplayTimeline
+      let prepared: PreparedTimeline | undefined
       try {
         timeline = buildTimeline(loaded.records, loaded.truncated)
+        // Checkpoints and marks for the whole session; a superseded start stops at its next yield.
+        prepared = await prepareTimeline(timeline, async () => {
+          await yieldToLoop()
+          return pending?.generation === mine
+        })
       } catch (error) {
+        if (pending?.generation !== mine) return { ok: false, error: 'invalid' }
+        pending = undefined
         onError(error)
         safeEnded(owner, 'error')
         return { ok: false, error: 'error' }
       }
+      if (!prepared || pending?.generation !== mine) return { ok: false, error: 'invalid' }
+      pending = undefined
       const current: Replay<C> = {
         owner,
         handle,
@@ -434,10 +596,12 @@ export function createReplayController<C>(
         position: 0,
         applied: 0,
         folded: initialState(),
-        checkpoints: [{ applied: 0, state: initialState() }],
+        checkpoints: prepared.checkpoints,
+        marks: prepared.marks,
         playing: true,
         speed: 1,
-        lastReal: now()
+        lastReal: now(),
+        resumeOnSeek: false
       }
       replay = current
       try {
@@ -448,6 +612,7 @@ export function createReplayController<C>(
       }
       if (durationOf(timeline) <= 0) current.playing = false
       lastPushAt = -Infinity
+      lastSeekAt = -Infinity
       requestPush()
       scheduleFrame()
       return {
@@ -471,6 +636,7 @@ export function createReplayController<C>(
     play(owner) {
       const current = owned(owner)
       if (!current) return false
+      current.resumeOnSeek = false
       if (current.playing) return true
       try {
         // At the end: play again from the start.
@@ -494,6 +660,7 @@ export function createReplayController<C>(
     pause(owner) {
       const current = owned(owner)
       if (!current) return false
+      current.resumeOnSeek = false
       if (!current.playing) return true
       try {
         advance(current)
@@ -524,6 +691,17 @@ export function createReplayController<C>(
       return true
     },
 
+    seek(owner, offset) {
+      const current = owned(owner)
+      if (!current) return false
+      // RP-US004-L1: within the interval only the latest target is kept (applied when it ends).
+      const wait = lastSeekAt + REPLAY_PUSH_INTERVAL_MS - now()
+      if (seekTimer === undefined && wait <= 0) return applySeek(current, offset)
+      pendingSeek = offset
+      if (seekTimer === undefined) seekTimer = timers.setTimeout(seekLater, wait)
+      return true
+    },
+
     end(reason) {
       if (!replay && !pending) return
       finish(reason)
@@ -541,17 +719,10 @@ export function createReplayController<C>(
     stateAt(t) {
       const current = replay
       if (!current) return undefined
-      const { events, times } = current.timeline
       // Events at or before t (clamped to the session).
-      const count = lastAtOrBefore(times, t) + 1
-      let checkpoint = current.checkpoints[0]!
-      for (const candidate of current.checkpoints) {
-        if (candidate.applied <= count) checkpoint = candidate
-      }
-      let state = checkpoint.state
-      for (let i = checkpoint.applied; i < count; i++) state = foldEvent(state, events[i]!)
+      const count = lastAtOrBefore(current.timeline.times, t) + 1
       const at = Math.min(Math.max(t, current.timeline.start), current.timeline.end)
-      return tick(state, at)
+      return tick(foldedAt(current, count), at)
     }
   }
 }

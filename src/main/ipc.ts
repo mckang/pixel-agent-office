@@ -96,7 +96,7 @@ export interface IpcOptions {
   /**
    * Replay (US-003): builds the controller around the output ipc.ts provides — frames go to the
    * owning window only, through a visibility gate of their own (never the live gate or its
-   * buffer). Serves `pixel:replay-start` / `-stop` / `-play` / `-pause` / `-speed`; a window that
+   * buffer). Serves `pixel:replay-start` / `-stop` / `-play` / `-pause` / `-speed` / `-seek`; a window that
    * closes or reloads ends its replay.
    */
   replay?: (output: ReplayOutput<WebContents>) => ReplayController<WebContents>
@@ -123,6 +123,18 @@ export function replayHandleArgs(args: readonly unknown[]): [number] {
     throw new Error('invalid replay handle')
   }
   return [handle]
+}
+
+/**
+ * `replay-seek(offset)`: one finite number, ms after the session's start (the controller clamps
+ * it to the session).
+ */
+export function replaySeekArgs(args: readonly unknown[]): [number] {
+  const [offset] = args
+  if (typeof offset !== 'number' || !Number.isFinite(offset)) {
+    throw new Error('invalid replay seek')
+  }
+  return [offset]
 }
 
 /** `replay-speed(speed)`: 1, 4 or 16. */
@@ -340,6 +352,9 @@ export function registerIpc({
     )
     handleTrustedFromWith(IPC_CHANNELS.replaySpeed, replaySpeedArgs, async (sender, speed) =>
       controller.setSpeed(sender, speed)
+    )
+    handleTrustedFromWith(IPC_CHANNELS.replaySeek, replaySeekArgs, async (sender, offset) =>
+      controller.seek(sender, offset)
     )
   }
   bus.on('event', (event) => gate.event(event))

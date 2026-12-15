@@ -1,4 +1,4 @@
-// replay US-003 T1: `pixel:replay-*` IPC with `electron` mocked — trusted sender only, argument
+// replay US-003 T1 (+ US-004 T1 seek): `pixel:replay-*` IPC with `electron` mocked — trusted sender only, argument
 // validation (handle, speed), frames to the owning window only, held while it is hidden (latest
 // on show), the live `pixel:state` / `pixel:event` pushes untouched by a replay, and the
 // replay ending when its window closes or reloads.
@@ -19,6 +19,7 @@ import type { ListedSession } from '../../src/main/replay/sessionIndex'
 import { initialState } from '../../src/main/state/reducer'
 import {
   IPC_CHANNELS,
+  MAIN_AGENT_ID,
   type OfficeState,
   type ReplayEnded,
   type ReplayStatePush
@@ -100,7 +101,7 @@ vi.mock('electron', () => ({
   }
 }))
 
-const { registerIpc, noArgs, replayHandleArgs, replaySpeedArgs } =
+const { registerIpc, noArgs, replayHandleArgs, replaySeekArgs, replaySpeedArgs } =
   await import('../../src/main/ipc')
 
 type Win = InstanceType<typeof mock.FakeWindow>
@@ -251,11 +252,12 @@ const REPLAY_CHANNELS = [
   IPC_CHANNELS.replayStop,
   IPC_CHANNELS.replayPlay,
   IPC_CHANNELS.replayPause,
-  IPC_CHANNELS.replaySpeed
+  IPC_CHANNELS.replaySpeed,
+  IPC_CHANNELS.replaySeek
 ]
 
 describe('pixel:replay-* IPC', () => {
-  it('registers the five channels only with a replay factory', () => {
+  it('registers the six channels only with a replay factory', () => {
     setup()
     for (const channel of REPLAY_CHANNELS) expect(mock.ipcHandlers.has(channel)).toBe(true)
     mock.reset()
@@ -287,7 +289,7 @@ describe('pixel:replay-* IPC', () => {
       }
     }
     expect(t.controller.active()).toBe(false)
-    expect(t.warns).toHaveLength(15)
+    expect(t.warns).toHaveLength(18)
   })
 
   it('validates the handle (shape rejects, unlisted is a fixed refusal) and the speed (rejects)', async () => {
@@ -347,6 +349,57 @@ describe('pixel:replay-* IPC', () => {
     expect(() => replayHandleArgs([])).toThrow('invalid replay handle')
     expect(replaySpeedArgs([4, 'extra'])).toEqual([4])
     expect(() => replaySpeedArgs(['4'])).toThrow('invalid replay speed')
+    expect(replaySeekArgs([1_500.5, 'extra'])).toEqual([1_500.5])
+    expect(replaySeekArgs([-3])).toEqual([-3])
+    expect(() => replaySeekArgs([])).toThrow('invalid replay seek')
+  })
+
+  it('seek (US-004): a finite number only, rejected before the controller; clamped; owner only', async () => {
+    const t = setup()
+    const owner = t.create()
+    const other = t.create()
+    // No replay yet: a valid seek is just false.
+    expect(await t.invoke(IPC_CHANNELS.replaySeek, owner, 1_000)).toBe(false)
+    expect(await t.invoke(IPC_CHANNELS.replayStart, owner, 3)).toMatchObject({ ok: true })
+    expect(await t.invoke(IPC_CHANNELS.replayPause, owner)).toBe(true)
+    t.clock.advance(200)
+    const seek = vi.spyOn(t.controller, 'seek')
+    const BAD = [
+      '1000',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      null,
+      undefined,
+      true,
+      { t: 1 },
+      [1],
+      10n
+    ]
+    for (const offset of BAD) {
+      await expect(
+        (async () => t.invoke(IPC_CHANNELS.replaySeek, owner, offset))()
+      ).rejects.toThrow('invalid replay seek')
+    }
+    expect(seek).not.toHaveBeenCalled()
+    expect(t.controller.active()).toBe(true)
+    // Another window cannot move it.
+    expect(await t.invoke(IPC_CHANNELS.replaySeek, other, 4_000)).toBe(false)
+    expect(t.frames(other)).toEqual([])
+    // Clamped to the session; the frame goes to the owner, still paused.
+    expect(await t.invoke(IPC_CHANNELS.replaySeek, owner, 1e15)).toBe(true)
+    t.clock.advance(100)
+    expect(t.frames(owner).at(-1)).toMatchObject({ t: T0 + 5_000, playing: false })
+    expect(await t.invoke(IPC_CHANNELS.replaySeek, owner, -1e15)).toBe(true)
+    t.clock.advance(100)
+    expect(t.frames(owner).at(-1)).toMatchObject({ t: T0, playing: false })
+    expect(await t.invoke(IPC_CHANNELS.replaySeek, owner, 1_000, 'extra')).toBe(true)
+    t.clock.advance(100)
+    const frame = t.frames(owner).at(-1)!
+    expect(frame).toMatchObject({ t: T0 + 1_000, playing: false })
+    expect(frame.state.sessions['rec-1']!.agents[MAIN_AGENT_ID]!.activities?.[0]?.tool).toBe('Read')
+    expect(seek).toHaveBeenLastCalledWith(owner.webContents, 1_000)
+    expect(t.liveStates(owner)).toEqual([])
   })
 
   it('frames go to the owning window only; the live pushes are untouched', async () => {

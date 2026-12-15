@@ -203,6 +203,8 @@ const api: PixelOfficeApi = {
   pauseReplay: () => ipcRenderer.invoke(IPC_CHANNELS.replayPause) as Promise<boolean>,
   setReplaySpeed: (speed) =>
     ipcRenderer.invoke(IPC_CHANNELS.replaySpeed, speed) as Promise<boolean>,
+  // replay US-004: ms after the session's start; main checks it is finite and clamps it.
+  seekReplay: (offset) => ipcRenderer.invoke(IPC_CHANNELS.replaySeek, offset) as Promise<boolean>,
   onReplayState: (callback) => {
     const listener = (_event: IpcRendererEvent, push: ReplayStatePush): void => callback(push)
     ipcRenderer.on(IPC_CHANNELS.replayState, listener)
