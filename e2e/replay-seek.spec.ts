@@ -178,7 +178,7 @@ test.afterEach(async () => {
   launched = undefined
 })
 
-test('seek: click / drag / ←→ / Home / End; paused stays paused, playing continues; marks', async () => {
+test('seek: click / drag / ←→ / Home / End; paused stays paused, playing continues; marks @serial', async () => {
   test.setTimeout(150_000)
   const userDataDir = makeUserDataDir()
   seed(userDataDir, story(baseTime()))

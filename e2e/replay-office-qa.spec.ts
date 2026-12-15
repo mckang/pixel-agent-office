@@ -266,7 +266,7 @@ for (const [width, height] of [
   test(`layout ${width}×${height}: every replay bar control (live banner included) is on screen`, async () => {
     test.setTimeout(60_000)
     // QA-US003-M1 (fixed): below 680 px the timeline yields to the live banner, which ellipsizes
-    // before anything else; "Back to live" is never clipped.
+    // before anything else; "Back to live" is never clipped. INT-1: the short label fits whole.
     launched = await launchApp({
       prefs: NO_BREAKS,
       env: { PIXEL_OFFICE_TEST_RECORD_FLUSH_MS: '50' }
@@ -322,6 +322,12 @@ for (const [width, height] of [
         cut.push(`${id} (x ${Math.round(box.x)}–${Math.round(box.x + box.width)} of ${width})`)
     }
     expect(cut).toEqual([])
+    // INT-1 (QA-US004-m3): below 680 px the banner shows the short label, whole (not ellipsized);
+    // wider bars show the full text. The full text is always its accessible name.
+    const banner = w.getByTestId('replay-live-banner')
+    await expect(banner).toHaveText(width < 680 ? 'Live: approval' : 'Live: approval waiting')
+    await expect(banner).toHaveAccessibleName('Live: approval waiting')
+    expect(await banner.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
     // Re-verify T3: the drawer opened during replay stops above the bar, so every bar control
     // stays the topmost element (clickable) with the drawer open too.
     await openDrawer(w)

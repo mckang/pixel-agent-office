@@ -4,7 +4,7 @@
 //   playing; released at the edge → end hold → live;
 // - seek latency under main's 100 ms coalescing: two seeks < 100 ms apart (input → frame);
 // - play / pause arriving while a seek waits in main: the seek lands, the play decision holds;
-// - m3 evidence: 480 / 496 px, 1:59:59 recording, live banner: banner text readable, Back to live
+// - m3 evidence: 480 / 496 px, 1:59:59 recording, live banner: short label fully shown, Back to live
 //   fully visible.
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -203,7 +203,7 @@ async function dragToRightEdge(w: Page, fromFraction: number): Promise<{ y: numb
   return { y }
 }
 
-test('QA-T3 paused: End, → and a drag held at the right edge > 2 s stay in replay, paused', async () => {
+test('QA-T3 paused: End, → and a drag held at the right edge > 2 s stay in replay, paused @serial', async () => {
   test.setTimeout(90_000)
   const w = await launchWith(gapSession(baseTime()), GAP_PROJECT)
   await installDiag(w)
@@ -236,7 +236,7 @@ test('QA-T3 paused: End, → and a drag held at the right edge > 2 s stay in rep
   await expect.poll(() => frameMs(w)).toBeLessThan(30_000)
 })
 
-test('QA-T3 playing: a drag held at the right edge does not exit; back in plays on; released at the edge → hold → live', async () => {
+test('QA-T3 playing: a drag held at the right edge does not exit; back in plays on; released at the edge → hold → live @serial', async () => {
   test.setTimeout(90_000)
   const w = await launchWith(gapSession(baseTime()), GAP_PROJECT)
   await installDiag(w)
@@ -522,10 +522,12 @@ for (const width of [480, 496] as const) {
     await expect(scrubber(w)).toBeHidden()
     mkdirSync(EVIDENCE_DIR, { recursive: true })
     await w.screenshot({
-      path: join(EVIDENCE_DIR, `replay-US-004-T3-narrow-${width}-banner.png`)
+      path: join(EVIDENCE_DIR, `replay-INT-1-narrow-${width}-banner.png`)
     })
     const fit = await banner.evaluate((el) => ({
       text: el.textContent,
+      label: el.getAttribute('aria-label'),
+      title: el.getAttribute('title'),
       scroll: el.scrollWidth,
       client: el.clientWidth,
       floor: parseFloat(getComputedStyle(el).minWidth)
@@ -544,11 +546,14 @@ for (const width of [480, 496] as const) {
       .getByTestId('replay-exit')
       .evaluate((el) => el.scrollWidth > el.clientWidth + 1)
     expect(exitClipped).toBe(false)
-    // m3 fix: no reserved time width while the scrubber is hidden, so the banner is wider than
-    // its 4rem floor ("Live: …"). Full text still does not fit at 480 / 496 (QA-US004-m3 residual):
-    // logged, not asserted.
+    // m3 fix: no reserved time width while the scrubber is hidden. INT-1: below 680 px the banner
+    // shows the short label "Live: approval", fully (not ellipsized); the full text stays its
+    // accessible name and title.
     expect(timeMin).toBe('0px')
-    expect(fit.client).toBeGreaterThan(fit.floor + 20)
+    expect(fit.text).toBe('Live: approval')
+    expect(fit.scroll).toBeLessThanOrEqual(fit.client)
+    expect(fit.label).toBe('Live: approval waiting')
+    expect(fit.title).toBe('Live: approval waiting')
     await banner.click()
     await expect(bar(w)).toHaveCount(0)
   })

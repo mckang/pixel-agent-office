@@ -5,6 +5,15 @@ import type { OfficeState, ReplayStartError, ReplayStatePush } from '../../share
 import { approvalCards } from './approvalModel'
 
 export const LIVE_BANNER_TEXT = 'Live: approval waiting'
+/** The banner's label in a narrow bar (QA-US004-m3); the full text stays its title / name. */
+export const LIVE_BANNER_SHORT_TEXT = 'Live: approval'
+/** A narrow bar: tighter spacing and the short banner. Keep in step with styles.css. */
+export const NARROW_BAR_QUERY = '(max-width: 679px)'
+
+/** The live banner's visible label for a narrow or a wide bar. */
+export function liveBannerLabel(narrow: boolean): string {
+  return narrow ? LIVE_BANNER_SHORT_TEXT : LIVE_BANNER_TEXT
+}
 export const TRUNCATED_TEXT = 'Only the first part of this session is replayed.'
 
 /** Inline History message when a replay did not start. */

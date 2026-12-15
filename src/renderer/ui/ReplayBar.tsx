@@ -5,6 +5,8 @@ import {
   fractionAtClientX,
   LIVE_BANNER_TEXT,
   liveApprovalWaiting,
+  liveBannerLabel,
+  NARROW_BAR_QUERY,
   offsetAtFraction,
   seekKeyStep,
   TRUNCATED_TEXT,
@@ -14,6 +16,19 @@ import { useReplayStatus } from './replayHooks'
 import { barShown } from './replaySession'
 import { replaySession } from './sharedReplaySession'
 import { stateFeed } from './sharedStateFeed'
+
+/** Whether `query` matches now; follows changes (window resizes). */
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const list = window.matchMedia(query)
+    const onChange = (): void => setMatches(list.matches)
+    onChange()
+    list.addEventListener('change', onChange)
+    return () => list.removeEventListener('change', onChange)
+  }, [query])
+  return matches
+}
 
 /** Whether keys typed at `target` belong to it (text fields, selects, editable content). */
 function inTextEntry(target: EventTarget | null): boolean {
@@ -141,6 +156,8 @@ function ReplayBarBody({
   const barRef = useRef<HTMLDivElement>(null)
   const playRef = useRef<HTMLButtonElement>(null)
   const [liveWaiting, setLiveWaiting] = useState(false)
+  // QA-US004-m3: a narrow bar shows the short banner label (the full one does not fit).
+  const narrow = useMediaQuery(NARROW_BAR_QUERY)
 
   // AC4: the banner follows the LIVE state only (the shared live feed, never the replay frame).
   useEffect(() => stateFeed().subscribe((state) => setLiveWaiting(liveApprovalWaiting(state))), [])
@@ -244,10 +261,11 @@ function ReplayBarBody({
           type="button"
           className="replay-live-banner"
           title={LIVE_BANNER_TEXT}
+          aria-label={LIVE_BANNER_TEXT}
           data-testid="replay-live-banner"
           onClick={() => session.exit()}
         >
-          {LIVE_BANNER_TEXT}
+          {liveBannerLabel(narrow)}
         </button>
       )}
       <button

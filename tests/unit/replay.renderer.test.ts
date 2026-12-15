@@ -17,6 +17,7 @@ import {
   barShown,
   createReplaySession,
   END_HOLD_MS,
+  escapeLeavesReplay,
   isReplayView,
   NOTICE_MS,
   REPLAY_ENDED_NOTICES,
@@ -33,7 +34,11 @@ import {
   fractionAtClientX,
   fractionAtOffset,
   frameOffset,
+  LIVE_BANNER_SHORT_TEXT,
+  LIVE_BANNER_TEXT,
   liveApprovalWaiting,
+  liveBannerLabel,
+  NARROW_BAR_QUERY,
   offsetAtFraction,
   SEEK_STEP_MS,
   SEEK_THROTTLE_MS,
@@ -247,6 +252,28 @@ describe('replay session store', () => {
     f.push(frame({ t: 2_000 }))
     f.end({ reason: 'user' })
     expect(s.get()).toEqual({ phase: 'live', holding: false })
+  })
+
+  it('Esc before the first frame cancels the start instead of clearing the selection (QA-US003-I2)', async () => {
+    const f = fakeApi()
+    const s = createReplaySession(f.api, fakeTimers().timers)
+    expect(escapeAction(false, escapeLeavesReplay(s.get()))).toBe('clear-selection')
+    const p = s.start(7)
+    // No frame yet: no bar, but Esc (drawer closed) leaves the replay being started.
+    expect(barShown(s.get())).toBe(false)
+    expect(escapeAction(false, escapeLeavesReplay(s.get()))).toBe('exit-replay')
+    // With the drawer open it still closes the drawer first.
+    expect(escapeAction(true, escapeLeavesReplay(s.get()))).toBe('close-drawer')
+    s.exit()
+    expect(s.get()).toEqual({ phase: 'live', holding: false })
+    expect(f.calls).toEqual(['start:7', 'stop'])
+    // The late success is stopped in main, its frames ignored; nothing is shown.
+    f.push(frame())
+    f.answer(OK)
+    expect(await p).toEqual({ ok: false, error: 'cancelled' })
+    expect(f.calls).toEqual(['start:7', 'stop', 'stop'])
+    expect(s.get()).toEqual({ phase: 'live', holding: false })
+    expect(escapeAction(false, escapeLeavesReplay(s.get()))).toBe('clear-selection')
   })
 
   it('exit during a start: the late success is stopped in main and reported cancelled', async () => {
@@ -502,6 +529,15 @@ describe('replay bar model', () => {
     expect(escapeAction(true, false)).toBe('close-drawer')
     expect(escapeAction(false, true)).toBe('exit-replay')
     expect(escapeAction(false, false)).toBe('clear-selection')
+  })
+
+  it('live banner label: short in a narrow bar, keeping "Live" and "approval" (QA-US004-m3)', () => {
+    expect(liveBannerLabel(false)).toBe(LIVE_BANNER_TEXT)
+    expect(liveBannerLabel(true)).toBe(LIVE_BANNER_SHORT_TEXT)
+    expect(LIVE_BANNER_SHORT_TEXT).toMatch(/^Live\b.*\bapproval\b/)
+    expect(LIVE_BANNER_SHORT_TEXT.length).toBeLessThan(LIVE_BANNER_TEXT.length)
+    // The same breakpoint as the narrow rules in styles.css.
+    expect(NARROW_BAR_QUERY).toBe('(max-width: 679px)')
   })
 
   it('live banner: a live approval wait or a live run with a pending approval', () => {

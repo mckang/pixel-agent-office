@@ -439,10 +439,20 @@ export function createReplayController<C>(
     }
   }
 
+  /**
+   * Time left until REPLAY_PUSH_INTERVAL_MS has passed since `last`, within [0, interval]
+   * (RP-US004-I1): if the wall clock stepped backwards past `last`, the interval counts as passed,
+   * so a clock step never holds a seek or a frame longer than one interval.
+   */
+  const waitAfter = (last: number): number => {
+    const elapsed = now() - last
+    return elapsed < 0 ? 0 : Math.max(0, REPLAY_PUSH_INTERVAL_MS - elapsed)
+  }
+
   /** Sends the current frame now, or as soon as REPLAY_PUSH_INTERVAL_MS has passed (coalesced). */
   const requestPush = (): void => {
     if (pushTimer !== undefined) return
-    const wait = lastPushAt + REPLAY_PUSH_INTERVAL_MS - now()
+    const wait = waitAfter(lastPushAt)
     if (wait <= 0) pushNow()
     else pushTimer = timers.setTimeout(pushNow, wait)
   }
@@ -695,7 +705,7 @@ export function createReplayController<C>(
       const current = owned(owner)
       if (!current) return false
       // RP-US004-L1: within the interval only the latest target is kept (applied when it ends).
-      const wait = lastSeekAt + REPLAY_PUSH_INTERVAL_MS - now()
+      const wait = waitAfter(lastSeekAt)
       if (seekTimer === undefined && wait <= 0) return applySeek(current, offset)
       pendingSeek = offset
       if (seekTimer === undefined) seekTimer = timers.setTimeout(seekLater, wait)

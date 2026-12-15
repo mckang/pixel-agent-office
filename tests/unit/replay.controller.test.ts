@@ -73,6 +73,11 @@ function fakeClock(start = 1_000_000): {
   advance: (ms: number) => void
   /** Moves the clock without running timers (a stalled main thread). */
   jump: (ms: number) => void
+  /**
+   * Steps the wall clock back by `ms` (an OS clock change). Timers are monotonic (as Node's are),
+   * so pending ones still fire after the delay they were set with.
+   */
+  stepBack: (ms: number) => void
   pending: () => number
 } {
   let now = start
@@ -107,6 +112,10 @@ function fakeClock(start = 1_000_000): {
     },
     jump(ms) {
       now += ms
+    },
+    stepBack(ms) {
+      now -= ms
+      for (const entry of pending.values()) entry.at -= ms
     },
     pending: () => pending.size
   }
@@ -1176,6 +1185,33 @@ describe('seek (US-004 T3): play intent at the end (QA-US004-m2), coalescing (RP
     expect(pushed.length).toBeGreaterThan(0)
     expect(pushed[0]!.t).toBeCloseTo(tl.start + second, 6)
     expect(pushed[0]!.playing).toBe(true)
+  })
+
+  it('a wall clock stepped backwards delays a seek or a push by at most one interval (RP-US004-I1)', async () => {
+    const { h, me } = await started(records)
+    h.controller.pause(me)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    const first = at0(tl, 200)
+    const second = at0(tl, 800)
+    expect(h.controller.seek(me, first)).toBe(true)
+    expect(h.controller.current()!.t).toBeCloseTo(tl.start + first, 6)
+    // The OS clock steps back a minute right after the seek.
+    h.clock.stepBack(60_000)
+    const before = h.frames.length
+    expect(h.controller.seek(me, second)).toBe(true)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    expect(h.controller.current()!.t).toBeCloseTo(tl.start + second, 6)
+    expect(h.frames.slice(before).map((f) => f.push.t)).toContain(h.controller.current()!.t)
+    // Same for a plain push request (speed change) right after a push and another step back.
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    h.controller.setSpeed(me, 4)
+    h.clock.stepBack(60_000)
+    const pushes = h.frames.length
+    h.controller.setSpeed(me, 16)
+    h.clock.advance(REPLAY_PUSH_INTERVAL_MS)
+    expect(h.frames.length).toBeGreaterThan(pushes)
+    expect(last(h).speed).toBe(16)
+    expect(h.clock.pending()).toBe(0)
   })
 
   it('a seek waiting when the replay ends or is replaced is dropped', async () => {

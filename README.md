@@ -174,8 +174,8 @@ npm test               # unit tests (Vitest)
 npm run lint           # ESLint
 npm run typecheck      # TypeScript (main, renderer, tests)
 npm run format:check   # Prettier
-npm run test:e2e       # build, then all E2E tests (parallel phase → @perf phase)
-npm run test:e2e:fast  # build, then the parallel phase only
+npm run test:e2e       # build, then all E2E tests (parallel phase → @serial phase → @perf phase)
+npm run test:e2e:fast  # build, then the parallel and @serial phases (no @perf)
 npm run package        # unsigned .app / .dmg in dist/
 npm run test:package   # package, then test the packaged app
 ```

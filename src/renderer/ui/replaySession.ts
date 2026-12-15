@@ -116,6 +116,14 @@ export function barShown(status: ReplayStatus): boolean {
   return status.phase === 'replaying' || isReplayView(status)
 }
 
+/**
+ * Whether Escape leaves replay: a replay is shown or a start is in flight (even before its first
+ * frame, when no bar is shown yet — Esc then cancels the start; QA-US003-I2).
+ */
+export function escapeLeavesReplay(status: ReplayStatus): boolean {
+  return status.phase !== 'live'
+}
+
 /** Main paused at the end of the recording. */
 export function atEnd(frame: ReplayStatePush | undefined): boolean {
   return frame !== undefined && !frame.playing && frame.t >= frame.end

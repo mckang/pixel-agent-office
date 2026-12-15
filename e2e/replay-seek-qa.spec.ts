@@ -143,7 +143,7 @@ async function launchWith(records: Rec[], project: string): Promise<Page> {
   return w
 }
 
-test('QA drag past both edges and release outside the window; fast →; seek in the end hold', async () => {
+test('QA drag past both edges and release outside the window; fast →; seek in the end hold @serial', async () => {
   test.setTimeout(120_000)
   const w = await launchWith(gapSession(baseTime()), GAP_PROJECT)
   await pause(w)
