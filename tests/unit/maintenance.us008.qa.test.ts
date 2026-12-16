@@ -270,3 +270,91 @@ describe('AC5: one-shot shared by the listing and the replay read', () => {
     expect(text).not.toContain('EACCES')
   })
 })
+
+describe('re-verify r1 (m1/m2) edges', () => {
+  it('m1: stall reported, reset, abandoned flush settles; records pushed meanwhile flush and a new stall gets its own pair', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, flushMs: 50 })
+    writer.push(rec(1))
+    const first = writer.flush()
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    const reset = writer.reset(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await reset
+    // Recording back on (Delete All / toggle on): a record arrives while the abandoned write hangs.
+    writer.push(rec(2))
+    await vi.advanceTimersByTimeAsync(2 * STALL_AFTER_MS)
+    writes[0]!.resolve()
+    await first
+    // The queued record flushes after the abandoned one settled; this write hangs too.
+    await vi.advanceTimersByTimeAsync(100)
+    expect(writes).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    writes[1]!.resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(logger.calls).toEqual([
+      ['warn', STALLED_MESSAGE, undefined],
+      ['warn', STALLED_MESSAGE, undefined],
+      ['info', RESUMED_MESSAGE, undefined]
+    ])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('m1 (characterization): while an abandoned flush hangs, no stall line is logged even with recording on', async () => {
+    // Delete All calls reset() with recording on. The abandoned write blocks new flushes, and is
+    // no longer stall-watched: a hung disk here shows only as overflow/stats. Documented trade-off.
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, flushMs: 50 })
+    writer.push(rec(1))
+    void writer.flush()
+    await vi.advanceTimersByTimeAsync(10)
+    const reset = writer.reset(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await reset
+    writer.push(rec(2))
+    await vi.advanceTimersByTimeAsync(3 * STALL_AFTER_MS)
+    expect(logger.calls).toEqual([])
+  })
+
+  it('m2: disable() after close() runs onDisable but logs nothing after the stats', async () => {
+    const logger = spyLogger()
+    const onDisable = vi.fn()
+    const { io } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, onDisable })
+    await writer.close(100)
+    writer.disable('EIO')
+    await writer.close(100)
+    expect(logger.calls).toEqual([['info', STATS_MESSAGE, { written: 0, dropped: 0, capped: 0 }]])
+    expect(onDisable).toHaveBeenCalledWith('EIO')
+  })
+
+  it('m2: lines before close are unchanged (overflow warn, stall, failure) and stats is last', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, queueMax: 1 })
+    writer.push(rec(1))
+    const flushed = writer.flush()
+    writer.push(rec(2))
+    writer.push(rec(3))
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    writes[0]!.reject(Object.assign(new Error('EIO'), { code: 'EIO' }))
+    await flushed
+    await writer.close(100)
+    expect(messages(logger.calls)).toEqual([
+      'recording queue overflow',
+      STALLED_MESSAGE,
+      DISABLED_MESSAGE,
+      STATS_MESSAGE
+    ])
+    expect(logger.calls.at(-1)).toEqual([
+      'info',
+      STATS_MESSAGE,
+      { written: 0, dropped: 1, capped: 0 }
+    ])
+  })
+})

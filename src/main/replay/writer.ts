@@ -198,15 +198,16 @@ export interface RecordingWriter {
   /** Turns recording off for the run (e.g. retention failed). */
   disable(reason: string): void
   /**
-   * Flushes and closes the open file; logs `recording stats` once (the first call). Never
-   * rejects.
+   * Flushes and closes the open file; logs `recording stats` once (the first call), the
+   * writer's last line. Never rejects.
    */
   close(timeoutMs?: number): Promise<void>
   /**
    * Drops everything not yet written, at once: stops the timer, empties the queue, makes an
    * in-flight batch stop before its next write (its errors no longer turn recording off), waits
    * for it (bounded) and closes the open day file. Clears the daily-cap pause (the files may be
-   * about to go, replay US-005). A writer turned off by an error stays off. Never rejects.
+   * about to go, replay US-005). Stops watching the abandoned flush for a stall. A writer
+   * turned off by an error stays off. Never rejects.
    */
   reset(timeoutMs?: number): Promise<void>
   readonly enabled: boolean
@@ -226,7 +227,24 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
   const dayCap = options.dayCapBytes ?? DAY_CAP_BYTES
   const dayOf = options.dayOf ?? localDay
   const stallMs = options.stallMs ?? STALL_AFTER_MS
-  const { logger } = options
+  /** Set when `close()` logs `recording stats`: the writer's last line (US-008 QA m2). */
+  let finished = false
+  // Every writer line goes through here, so nothing (a late resumed, disabled or paused line
+  // from a write still hung at quit) follows the stats line.
+  const logger: Logger = {
+    debug: (message, meta) => {
+      if (!finished) options.logger.debug(message, meta)
+    },
+    info: (message, meta) => {
+      if (!finished) options.logger.info(message, meta)
+    },
+    warn: (message, meta) => {
+      if (!finished) options.logger.warn(message, meta)
+    },
+    error: (message, meta) => {
+      if (!finished) options.logger.error(message, meta)
+    }
+  }
 
   let enabled = true
   let closed = false
@@ -458,9 +476,14 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         })
       ])
       clearTimeout(guard)
-      // A flush still hung at the timeout: stop watching it (nothing may outlive quit).
+      // A flush still hung at the timeout: stop watching it (nothing may outlive quit) and log
+      // no `resumed` for it after the stats line.
       clearStallTimer()
-      if (first) logger.info(STATS_MESSAGE, { ...stats })
+      stalled = false
+      if (first) {
+        logger.info(STATS_MESSAGE, { ...stats })
+        finished = true
+      }
     },
     async reset(timeoutMs = 1000) {
       // Synchronous part first: nothing queued now is ever written, whatever happens next.
@@ -470,6 +493,10 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       pausedDay = undefined
       // The store dir is checked again before the next write.
       dirReady = false
+      // The abandoned flush is no longer watched (US-008 QA m1): no `stalled` after the
+      // preference was turned off, and no `resumed` for a stall already reported (as disable()).
+      clearStallTimer()
+      stalled = false
       const done = (async () => {
         if (flushing) await flushing
         await closeCurrent()

@@ -119,9 +119,16 @@ test('failed: History shows the relaunch text on the push while the toggle stays
 })
 
 test('paused: History notes the daily limit above the rows that were recorded', async () => {
-  const MIDNIGHT_MARGIN_MS = 120_000
-  test.setTimeout(90_000 + MIDNIGHT_MARGIN_MS)
+  // US-008 QA m3: the body gets BODY_MS from the end of the guard, never more, and the guard
+  // keeps BODY_MS + 10 s clear of local midnight, so no run can cross it mid-test.
+  const BODY_MS = 90_000
+  const MIDNIGHT_MARGIN_MS = BODY_MS + 10_000
+  const startedAt = Date.now()
+  // Room for the longest wait (margin + 1 s) before the body.
+  test.setTimeout(MIDNIGHT_MARGIN_MS + 1000 + BODY_MS)
   await awayFromMidnight(MIDNIGHT_MARGIN_MS)
+  // The test timeout counts from its start: what the guard used plus the body's budget.
+  test.setTimeout(Date.now() - startedAt + BODY_MS)
   // Real clock here: a replay reads records by their real day (the fake clock would put them in
   // a day file whose name does not match their times).
   const { launched, window, token } = await start(makeUserDataDir(), {

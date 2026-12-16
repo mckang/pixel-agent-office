@@ -569,3 +569,129 @@ describe('AC5: recordings list failed / files skipped', () => {
     expect(await controller.start(1, { name: 'w' })).toEqual({ ok: false, error: 'error' })
   })
 })
+
+describe('T2 (QA m1): reset() stops watching the flush it abandons', () => {
+  it('reset before the threshold: no stall line ever, no stall timer left', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY })
+    writer.push(rec(1))
+    const flushed = writer.flush()
+    await vi.advanceTimersByTimeAsync(10)
+    // Preference turned off while the write hangs: the bounded reset gives up on it.
+    const reset = writer.reset(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await reset
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(2 * STALL_AFTER_MS)
+    writes[0]!.resolve()
+    await flushed
+    expect(logger.calls).toEqual([])
+    expect(writer.enabled).toBe(true)
+  })
+
+  it('a stall already reported: no resumed after reset (as disable())', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY })
+    writer.push(rec(1))
+    const flushed = writer.flush()
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    const reset = writer.reset(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await reset
+    writes[0]!.resolve()
+    await flushed
+    await vi.advanceTimersByTimeAsync(2 * STALL_AFTER_MS)
+    expect(logger.calls).toEqual([['warn', STALLED_MESSAGE, undefined]])
+  })
+
+  it('after the abandoned flush settles, a later stall still logs its own pair', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY })
+    writer.push(rec(1))
+    const first = writer.flush()
+    await vi.advanceTimersByTimeAsync(10)
+    const reset = writer.reset(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await reset
+    writes[0]!.resolve()
+    await first
+    writer.push(rec(2))
+    const second = writer.flush()
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    writes[1]!.resolve()
+    await second
+    expect(logger.calls).toEqual([
+      ['warn', STALLED_MESSAGE, undefined],
+      ['info', RESUMED_MESSAGE, undefined]
+    ])
+  })
+})
+
+describe('T2 (QA m2): nothing is logged after `recording stats`', () => {
+  it('a stalled write completing after close() timed out logs no resumed', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY })
+    writer.push(rec(1))
+    const flushed = writer.flush()
+    await vi.advanceTimersByTimeAsync(STALL_AFTER_MS)
+    const closed = writer.close(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await closed
+    writes[0]!.resolve()
+    await flushed
+    await vi.advanceTimersByTimeAsync(0)
+    expect(logger.calls).toEqual([
+      ['warn', STALLED_MESSAGE, undefined],
+      ['info', STATS_MESSAGE, { written: 0, dropped: 0, capped: 0 }]
+    ])
+  })
+
+  it('a write hung at close() that then fails logs no disabled line after the stats', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY })
+    writer.push(rec(1))
+    const flushed = writer.flush()
+    await vi.advanceTimersByTimeAsync(10)
+    const closed = writer.close(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await closed
+    writes[0]!.reject(Object.assign(new Error(`EIO ${dir}`), { code: 'EIO' }))
+    await flushed
+    expect(logger.calls).toEqual([['info', STATS_MESSAGE, { written: 0, dropped: 0, capped: 0 }]])
+    expect(writer.enabled).toBe(false)
+  })
+
+  it('a write hung at close() that completes at the daily cap logs no pause line after the stats', async () => {
+    vi.useFakeTimers()
+    const logger = spyLogger()
+    const { io, writes } = controlledIo()
+    const line = Buffer.byteLength(encodeRecord(rec(0)))
+    const writer = createRecordingWriter({
+      dir,
+      logger,
+      io,
+      dayOf: () => DAY,
+      dayCapBytes: line + 1
+    })
+    writer.push(rec(1))
+    writer.push(rec(2))
+    const flushed = writer.flush()
+    await vi.advanceTimersByTimeAsync(10)
+    const closed = writer.close(100)
+    await vi.advanceTimersByTimeAsync(100)
+    await closed
+    writes[0]!.resolve()
+    await flushed
+    expect(logger.calls).toEqual([['info', STATS_MESSAGE, { written: 0, dropped: 0, capped: 1 }]])
+  })
+})
