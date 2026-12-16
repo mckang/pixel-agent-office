@@ -1,6 +1,6 @@
 // History list model (replay US-002): display text for the recorded-session rows main sends.
 // Pure; the panel renders everything as React text.
-import type { RecordingRow, RecordingsListResult } from '../../shared/types'
+import type { RecordingRow, RecordingsListResult, RecordingState } from '../../shared/types'
 
 export const HISTORY_EMPTY_TEXT =
   'No recorded sessions yet. While "Record Sessions" is on (app menu View, or the tray), ' +
@@ -10,6 +10,16 @@ export const HISTORY_EMPTY_TEXT =
 export const HISTORY_OFF_TEXT =
   'Recording is off, so new sessions are not recorded. Turn on "Record Sessions" in the app ' +
   'menu (View) or the tray to record sessions locally for replay.'
+
+/** Writer turned off after an error this run (maintenance US-007); only a relaunch resumes. */
+export const HISTORY_FAILED_TEXT =
+  'Recording stopped after an error, so new sessions are not recorded. Quit and reopen Pixel ' +
+  'Office to resume recording.'
+
+/** Daily cap reached (maintenance US-007); the writer resumes on the next local day. */
+export const HISTORY_PAUSED_TEXT =
+  "Today's recording limit was reached, so new sessions are not recorded today. Recording " +
+  'resumes tomorrow.'
 
 export const HISTORY_ERROR_TEXT = 'Recordings could not be read.'
 
@@ -92,9 +102,16 @@ export interface HistoryView {
   rows: HistoryRowView[]
   /** Empty-state text when there is nothing to list. */
   empty?: string
-  /** A note above the rows (recording off while rows exist, or the cap). */
+  /** A note above the rows (recording off / failed / paused while rows exist, or the cap). */
   note?: string
   error?: string
+}
+
+/** `recordingState` when main sent a known one, else the old boolean (fail-safe). */
+export function recordingStateOf(result: RecordingsListResult): RecordingState {
+  const state: unknown = result.recordingState
+  if (state === 'on' || state === 'off' || state === 'failed' || state === 'paused') return state
+  return result.recording === true ? 'on' : 'off'
 }
 
 /** The panel's content for a listing (undefined while the first one is loading). */
@@ -102,11 +119,22 @@ export function historyView(result: RecordingsListResult | undefined, now: numbe
   if (!result) return { rows: [] }
   if (result.error) return { rows: [], error: HISTORY_ERROR_TEXT }
   const rows = (Array.isArray(result.rows) ? result.rows : []).map((row) => historyRow(row, now))
+  const state = recordingStateOf(result)
   if (rows.length === 0) {
-    return { rows, empty: result.recording ? HISTORY_EMPTY_TEXT : HISTORY_OFF_TEXT }
+    const empty =
+      state === 'off'
+        ? HISTORY_OFF_TEXT
+        : state === 'failed'
+          ? HISTORY_FAILED_TEXT
+          : state === 'paused'
+            ? HISTORY_PAUSED_TEXT
+            : HISTORY_EMPTY_TEXT
+    return { rows, empty }
   }
   const notes: string[] = []
-  if (!result.recording) notes.push('Recording is off.')
+  if (state === 'off') notes.push('Recording is off.')
+  else if (state === 'failed') notes.push(HISTORY_FAILED_TEXT)
+  else if (state === 'paused') notes.push(HISTORY_PAUSED_TEXT)
   if (result.total > rows.length) notes.push(`Newest ${rows.length} of ${result.total} sessions.`)
   return notes.length > 0 ? { rows, note: notes.join(' ') } : { rows }
 }

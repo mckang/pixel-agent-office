@@ -191,7 +191,15 @@ describe('writer: batching and the bounded queue (AC3)', () => {
     expect(writer.queued).toBe(QUEUE_MAX)
     expect(writer.stats().dropped).toBe(3000 - QUEUE_MAX)
     await writer.close(20)
-    expect(logger.calls).toContainEqual(['info', DROPPED_MESSAGE, { dropped: 3000 - QUEUE_MAX }])
+    // maintenance US-008: one overflow warn at the first drop, the count in the quit stats.
+    expect(logger.calls.filter(([, m]) => m === DROPPED_MESSAGE)).toEqual([
+      ['warn', DROPPED_MESSAGE, undefined]
+    ])
+    expect(logger.calls).toContainEqual([
+      'info',
+      'recording stats',
+      { written: 0, dropped: 3000 - QUEUE_MAX, capped: 0 }
+    ])
   })
 })
 

@@ -233,7 +233,13 @@ describe('QA refused / corrupt day files (AC5)', () => {
       index: createSessionIndex({ dir, isLive: () => false, uid: 999_999 }),
       recording: () => true
     }).list()
-    expect(result).toEqual({ rows: [], total: 0, recording: true, error: 'store-refused' })
+    expect(result).toEqual({
+      rows: [],
+      total: 0,
+      recording: true,
+      recordingState: 'on',
+      error: 'store-refused'
+    })
   })
 
   it('a file of only garbage and a binary blob list nothing and no error', async () => {
@@ -245,7 +251,7 @@ describe('QA refused / corrupt day files (AC5)', () => {
       index: createSessionIndex({ dir, isLive: () => false }),
       recording: () => true
     }).list()
-    expect(result).toEqual({ rows: [], total: 0, recording: true })
+    expect(result).toEqual({ rows: [], total: 0, recording: true, recordingState: 'on' })
   })
 })
 

@@ -130,7 +130,7 @@ test('History: empty state, recorded rows, no ids over IPC, delete all, recordin
   ]) {
     expect(json).not.toContain(secret)
   }
-  expect(Object.keys(result).sort()).toEqual(['recording', 'rows', 'total'])
+  expect(Object.keys(result).sort()).toEqual(['recording', 'recordingState', 'rows', 'total'])
   expect(result).toMatchObject({ recording: true, total: 2 })
   for (const row of result.rows) {
     expect(Object.keys(row).sort()).toEqual(

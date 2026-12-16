@@ -425,7 +425,7 @@ describe('listing handles (AC4)', () => {
     expect(json).not.toContain('secret-session-id')
     expect(json).not.toContain(DAY)
     expect(json).not.toContain(dir)
-    expect(Object.keys(result).sort()).toEqual(['recording', 'rows', 'total'])
+    expect(Object.keys(result).sort()).toEqual(['recording', 'recordingState', 'rows', 'total'])
     for (const row of result.rows) {
       expect(Object.keys(row).sort()).toEqual(
         [
@@ -479,6 +479,7 @@ describe('listing handles (AC4)', () => {
       rows: [],
       total: 0,
       recording: false,
+      recordingState: 'off',
       error: 'store-refused'
     })
   })
