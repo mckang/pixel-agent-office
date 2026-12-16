@@ -27,6 +27,8 @@ export const FLUSH_BATCH = 128
 export const QUEUE_MAX = 2048
 /** Per-day cap: at the cap recording pauses until the next local day. */
 export const DAY_CAP_BYTES = 24 * 1024 * 1024
+/** A flush pending longer than this logs one `recording write stalled` (maintenance US-008). */
+export const STALL_AFTER_MS = 30_000
 
 const DIR_MODE = 0o700
 const FILE_MODE = 0o600
@@ -43,7 +45,20 @@ const OPEN_FLAGS =
 
 export const DISABLED_MESSAGE = 'recording disabled after error'
 export const PAUSED_MESSAGE = 'recording paused: daily limit'
+/** Warn, once per run, at the first record dropped from a full queue (maintenance US-008). */
 export const DROPPED_MESSAGE = 'recording queue overflow'
+/** Info at quit, always: `{ written, dropped, capped }` (maintenance US-008). */
+export const STATS_MESSAGE = 'recording stats'
+/** Warn when a flush has been pending for STALL_AFTER_MS; info when it then completes. */
+export const STALLED_MESSAGE = 'recording write stalled'
+export const RESUMED_MESSAGE = 'recording write resumed'
+/** Info once per launch: the `recordSessions` preference as loaded (maintenance US-008). */
+export const STATE_MESSAGE = 'recording state'
+
+/** Logs `recording state {state}` (`on` / `off`) for the preference loaded at launch. */
+export function logRecordingState(logger: Logger, preference: boolean): void {
+  logger.info(STATE_MESSAGE, { state: preference ? 'on' : 'off' })
+}
 
 /** An open day file. */
 export interface DayHandle {
@@ -146,13 +161,16 @@ export interface WriterOptions {
   batchMax?: number
   queueMax?: number
   dayCapBytes?: number
+  /** A flush pending this long logs `recording write stalled` (default STALL_AFTER_MS). */
+  stallMs?: number
   /** Local day key of a record time (default `localDay`; tests shift it). */
   dayOf?: (t: number) => string
   /** Called once when recording turns off (after the warn line). */
   onDisable?: (reason: string) => void
   /**
-   * Called once when a day reaches the daily cap (after the warn line; maintenance US-007).
-   * Must not throw (errors are swallowed).
+   * Called once when a day reaches the daily cap (after the warn line; maintenance US-007), once
+   * the records of that day that still fit are written and reported to `onWritten` (US-008), so
+   * a re-list on this push includes them. Must not throw (errors are swallowed).
    */
   onPause?: (day: string) => void
   /**
@@ -179,7 +197,10 @@ export interface RecordingWriter {
   flush(): Promise<void>
   /** Turns recording off for the run (e.g. retention failed). */
   disable(reason: string): void
-  /** Flushes and closes the open file; logs dropped records. Never rejects. */
+  /**
+   * Flushes and closes the open file; logs `recording stats` once (the first call). Never
+   * rejects.
+   */
   close(timeoutMs?: number): Promise<void>
   /**
    * Drops everything not yet written, at once: stops the timer, empties the queue, makes an
@@ -204,6 +225,7 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
   const queueMax = options.queueMax ?? QUEUE_MAX
   const dayCap = options.dayCapBytes ?? DAY_CAP_BYTES
   const dayOf = options.dayOf ?? localDay
+  const stallMs = options.stallMs ?? STALL_AFTER_MS
   const { logger } = options
 
   let enabled = true
@@ -217,6 +239,17 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
   let current: { day: string; handle: DayHandle; lead: boolean } | undefined
   let pausedDay: string | undefined
   const stats: WriterStats = { written: 0, dropped: 0, capped: 0 }
+  /** The overflow warn was logged this run (one-shot; later drops only count). */
+  let overflowLogged = false
+  /** Armed only while a flush is pending; fires once if it is still pending after `stallMs`. */
+  let stallTimer: ReturnType<typeof setTimeout> | undefined
+  /** The pending flush was reported stalled: its completion logs `resumed`. */
+  let stalled = false
+
+  const clearStallTimer = (): void => {
+    if (stallTimer !== undefined) clearTimeout(stallTimer)
+    stallTimer = undefined
+  }
 
   const clearTimer = (): void => {
     if (timer !== undefined) clearTimeout(timer)
@@ -234,6 +267,8 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
     enabled = false
     queue = []
     clearTimer()
+    // Off: no stall watch; a write already reported stalled logs no `resumed` (this warn says why).
+    clearStallTimer()
     // Not awaited: a hung disk must not hold anything up.
     void closeCurrent()
     logger.warn(DISABLED_MESSAGE, { reason })
@@ -304,18 +339,14 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       const ends: number[] = []
       let bytes = prefix.length
       let count = 0
+      let capReached = false
       for (const record of group) {
         const line = encodeRecord(record)
         const length = Buffer.byteLength(line)
         if (target.handle.size + bytes + length > dayCap) {
           pausedDay = day
           stats.capped += group.length - count
-          logger.warn(PAUSED_MESSAGE)
-          try {
-            options.onPause?.(day)
-          } catch {
-            // A failing callback must not break the writer.
-          }
+          capReached = true
           break
         }
         lines.push(line)
@@ -323,18 +354,29 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         ends.push(start + bytes - 1)
         count++
       }
-      if (count === 0) continue
-      const data = Buffer.from(prefix + lines.join(''))
-      await target.handle.write(data)
-      target.handle.size += data.length
-      target.lead = false
-      stats.written += count
-      // On disk now; a batch abandoned by reset() (all recordings deleted) is not reported.
-      if (options.onWritten && gen === generation) {
+      if (count > 0) {
+        const data = Buffer.from(prefix + lines.join(''))
+        await target.handle.write(data)
+        target.handle.size += data.length
+        target.lead = false
+        stats.written += count
+        // On disk now; a batch abandoned by reset() (all recordings deleted) is not reported.
+        if (options.onWritten && gen === generation) {
+          try {
+            options.onWritten(count === group.length ? group : group.slice(0, count), day, ends)
+          } catch {
+            // The index must never break the writer.
+          }
+        }
+      }
+      // After the records that still fit are written and indexed (US-007 QA m1): a History
+      // re-list on this push includes them.
+      if (capReached) {
+        logger.warn(PAUSED_MESSAGE)
         try {
-          options.onWritten(count === group.length ? group : group.slice(0, count), day, ends)
+          options.onPause?.(day)
         } catch {
-          // The index must never break the writer.
+          // A failing callback must not break the writer.
         }
       }
     }
@@ -347,12 +389,27 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
     const batch = queue
     queue = []
     const gen = generation
+    // Stall watch for this flush only: no timer while idle or off. Unref'd: never holds quit.
+    clearStallTimer()
+    stallTimer = setTimeout(() => {
+      stallTimer = undefined
+      if (stalled || !enabled) return
+      stalled = true
+      logger.warn(STALLED_MESSAGE)
+    }, stallMs)
+    stallTimer.unref?.()
     flushing = writeBatch(batch, gen)
       // A batch abandoned by `reset()` may fail on its closed handle: that is not a disk error.
       .catch((error: unknown) => {
         if (gen === generation) disable(reasonOf(error))
       })
       .finally(() => {
+        clearStallTimer()
+        if (stalled) {
+          stalled = false
+          // A write that failed instead logged `recording disabled after error`.
+          if (enabled) logger.info(RESUMED_MESSAGE)
+        }
         flushing = undefined
         if (queue.length >= batchMax) schedule(0)
         else if (queue.length > 0) schedule(flushMs)
@@ -367,6 +424,10 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       if (queue.length >= queueMax) {
         queue.shift()
         stats.dropped++
+        if (!overflowLogged) {
+          overflowLogged = true
+          logger.warn(DROPPED_MESSAGE)
+        }
       }
       queue.push(record)
       if (queue.length >= batchMax) {
@@ -380,6 +441,7 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
     flush,
     disable,
     async close(timeoutMs = 1000) {
+      const first = !closed
       closed = true
       clearTimer()
       const done = (async () => {
@@ -396,7 +458,9 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         })
       ])
       clearTimeout(guard)
-      if (stats.dropped > 0) logger.info(DROPPED_MESSAGE, { dropped: stats.dropped })
+      // A flush still hung at the timeout: stop watching it (nothing may outlive quit).
+      clearStallTimer()
+      if (first) logger.info(STATS_MESSAGE, { ...stats })
     },
     async reset(timeoutMs = 1000) {
       // Synchronous part first: nothing queued now is ever written, whatever happens next.

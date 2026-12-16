@@ -25,6 +25,7 @@
 import type {
   IngestEvent,
   OfficeState,
+  RecordingsListError,
   ReplayEndReason,
   ReplaySpeed,
   ReplayStartResult,
@@ -76,6 +77,11 @@ export interface ReplayControllerOptions<C> {
   maxEvents?: number
   /** Called when a frame or a load throws (the replay then ends with `error`). */
   onError?: (error: unknown) => void
+  /**
+   * Called when a replay's read fails (maintenance US-008, `createListFailureLog`): the store dir
+   * was refused (`store-refused`) or the read threw (`read-failed`). Must not throw.
+   */
+  onReadFailed?: (reason: RecordingsListError) => void
   /** Tests: how the checkpoint fold at start yields to the event loop (default setImmediate). */
   yieldToLoop?: () => Promise<void>
 }
@@ -317,6 +323,13 @@ export function createReplayController<C>(
   const maxEvents = options.maxEvents ?? REPLAY_MAX_EVENTS
   const { output } = options
   const onError = options.onError ?? (() => {})
+  const readFailed = (reason: RecordingsListError): void => {
+    try {
+      options.onReadFailed?.(reason)
+    } catch {
+      // Logging must never break the replay.
+    }
+  }
   const yieldToLoop =
     options.yieldToLoop ?? (() => new Promise<void>((resolve) => setImmediate(resolve)))
 
@@ -569,8 +582,10 @@ export function createReplayController<C>(
       let loaded: Awaited<ReturnType<typeof load>>
       try {
         loaded = await load(listed, mine)
+        if (loaded.refused) readFailed('store-refused')
       } catch (error) {
         onError(error)
+        readFailed('read-failed')
         loaded = { records: [], truncated: false, refused: true }
       }
       // Superseded by a later start, or ended meanwhile (delete, quit, window gone).

@@ -629,7 +629,6 @@ export interface RecordingRow {
   unavailable?: true
 }
 
-/** Result of `pixel:recordings-list` (replay US-002): newest first, at most 200 rows. */
 /**
  * Why new sessions are or are not recorded (maintenance US-007): `off` = the preference is off;
  * `failed` = the writer turned off after an error this run (a relaunch resumes); `paused` = the
@@ -638,6 +637,7 @@ export interface RecordingRow {
  */
 export type RecordingState = 'on' | 'off' | 'failed' | 'paused'
 
+/** Result of `pixel:recordings-list` (replay US-002): newest first, at most 200 rows. */
 export interface RecordingsListResult {
   rows: RecordingRow[]
   /** Recorded sessions in total (rows are capped). */

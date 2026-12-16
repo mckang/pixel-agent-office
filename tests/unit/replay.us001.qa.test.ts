@@ -231,7 +231,11 @@ describe('fail-off once', () => {
     await recorder.prune() // no-op once off
     recorder.writer.disable('EIO')
     await recorder.stop()
-    expect(logger.calls).toEqual([['warn', DISABLED_MESSAGE, { reason: 'ENOSPC' }]])
+    // Plus the quit-time stats line (maintenance US-008).
+    expect(logger.calls).toEqual([
+      ['warn', DISABLED_MESSAGE, { reason: 'ENOSPC' }],
+      ['info', 'recording stats', { written: 0, dropped: 0, capped: 0 }]
+    ])
     expect(readdirSync(dir)).toEqual(['2000-01-01.ndjson'])
   })
 

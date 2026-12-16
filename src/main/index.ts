@@ -55,9 +55,13 @@ import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
 import { createRecordingsControl } from './replay/control'
 import { createReplayController } from './replay/controller'
-import { createRecordingsListing, createSessionIndex } from './replay/sessionIndex'
+import {
+  createListFailureLog,
+  createRecordingsListing,
+  createSessionIndex
+} from './replay/sessionIndex'
 import { RECORDINGS_DIR } from './replay/retention'
-import { createRecorder, recordingStateOf } from './replay/writer'
+import { createRecorder, logRecordingState, recordingStateOf } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
 import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
 import {
@@ -629,6 +633,10 @@ async function main(): Promise<void> {
   const recordingsDir = join(app.getPath('userData'), RECORDINGS_DIR)
   // US-005 (ADR-012 decision 8): the `recordSessions` preference, read for every event (cached).
   let recordSessions = prefs.get().recordSessions
+  // Maintenance US-008: once per launch, the preference as loaded.
+  logRecordingState(replayLogger, recordSessions)
+  // `recordings list failed {reason}`, once per reason per run (History listing and replay read).
+  const recordingsListFailed = createListFailureLog(replayLogger)
   // US-002 (QA-US002-M1): an open History list re-lists after a delete from any path (app menu,
   // tray, IPC), a recording toggle, or the writer failing off / pausing at the daily cap
   // (maintenance US-007); becomes the `pixel:recordings-changed` push.
@@ -648,7 +656,8 @@ async function main(): Promise<void> {
   // and then fed with what the writer puts on disk. Live = the session is in the live store.
   const sessionIndex = createSessionIndex({
     dir: recordingsDir,
-    isLive: (sessionId) => Object.hasOwn(stateStore.getState().sessions, sessionId)
+    isLive: (sessionId) => Object.hasOwn(stateStore.getState().sessions, sessionId),
+    logger: replayLogger
   })
   const recorder = createRecorder({
     dir: recordingsDir,
@@ -668,7 +677,8 @@ async function main(): Promise<void> {
         preference: recordSessions,
         failed: !recorder.writer.enabled,
         paused: recorder.pausedToday()
-      })
+      }),
+    onListFailed: recordingsListFailed
   })
   // US-005: Delete All Recordings… (app menu, tray, `pixel:recordings-delete`). Confirmed in a
   // native dialog in main; E2E only (unpackaged + scene probe): a fixed answer instead.
@@ -950,7 +960,8 @@ async function main(): Promise<void> {
         onError: (error) =>
           replayLogger.error('replay failed', {
             message: error instanceof Error ? error.name : 'ERROR'
-          })
+          }),
+        onReadFailed: recordingsListFailed
       })
   })
   // Delete-all ends the replay before any file goes (US-005 hook); so does quitting.

@@ -55,6 +55,17 @@ function loggedMessages(userDataDir: string): string[] {
     .map((line) => (JSON.parse(line) as { msg: string }).msg)
 }
 
+/**
+ * US-007 QA m3: the paused state is per local day (real clock), so a run that straddles local
+ * midnight would read `on`. Near midnight, wait until the new day has begun (deterministic).
+ */
+async function awayFromMidnight(marginMs: number): Promise<void> {
+  const now = new Date()
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
+  const left = midnight - now.getTime()
+  if (left < marginMs) await new Promise((resolve) => setTimeout(resolve, left + 1000))
+}
+
 async function start(
   userDataDir: string,
   env: Record<string, string>
@@ -101,12 +112,16 @@ test('failed: History shows the relaunch text on the push while the toggle stays
   expect(result).toMatchObject({ recording: false, recordingState: 'failed' })
   expect(JSON.stringify(result)).not.toContain('EISDIR')
   expect(loggedMessages(launched.userDataDir)).toContain('recording disabled after error')
+  // maintenance US-008: the launch line (preference as loaded) is written by the built app.
+  expect(loggedMessages(launched.userDataDir)).toContain('recording state')
   mkdirSync(EVIDENCE_DIR, { recursive: true })
   await window.screenshot({ path: join(EVIDENCE_DIR, 'maintenance-US-007-failed.png') })
 })
 
 test('paused: History notes the daily limit above the rows that were recorded', async () => {
-  test.setTimeout(90_000)
+  const MIDNIGHT_MARGIN_MS = 120_000
+  test.setTimeout(90_000 + MIDNIGHT_MARGIN_MS)
+  await awayFromMidnight(MIDNIGHT_MARGIN_MS)
   // Real clock here: a replay reads records by their real day (the fake clock would put them in
   // a day file whose name does not match their times).
   const { launched, window, token } = await start(makeUserDataDir(), {

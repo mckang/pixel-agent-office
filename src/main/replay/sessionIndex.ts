@@ -21,6 +21,7 @@ import {
   type RecordingState
 } from '../../shared/types'
 import { LIMITS, sanitizeDisplay } from '../ingest/schema'
+import type { Logger } from '../logger'
 import { STATE_LIMITS } from '../state/reducer'
 import { readDays } from './read'
 import type { ReplayRecord } from './record'
@@ -34,6 +35,24 @@ export const LIST_MAX_ROWS = 200
 export const INDEX_MAX_SESSIONS = 2_000
 /** Records written during a build that are held for the merge; past it the build is redone. */
 export const PENDING_MAX_RECORDS = 50_000
+
+/** Warn, once per reason per run: a listing or a replay read failed (maintenance US-008). */
+export const LIST_FAILED_MESSAGE = 'recordings list failed'
+/** Info, once per index build that refused any day file: `{ refused }` (maintenance US-008). */
+export const FILES_SKIPPED_MESSAGE = 'recordings files skipped'
+
+/**
+ * `recordings list failed {reason}` at most once per reason for the logger's lifetime (one run):
+ * shared by the History listing and the replay controller. `reason` is the fixed list error code.
+ */
+export function createListFailureLog(logger: Logger): (reason: RecordingsListError) => void {
+  const logged = new Set<RecordingsListError>()
+  return (reason) => {
+    if (logged.has(reason)) return
+    logged.add(reason)
+    logger.warn(LIST_FAILED_MESSAGE, { reason })
+  }
+}
 
 /** One recorded session (main only: it carries the session id and its days). */
 export interface SessionSummary {
@@ -79,6 +98,8 @@ export interface SessionIndexOptions {
   maxSessions?: number
   /** Held records during a build (tests). */
   pendingMax?: number
+  /** Gets `recordings files skipped {refused}` after a build that refused day files. */
+  logger?: Logger
 }
 
 export interface SessionIndex {
@@ -196,6 +217,21 @@ export function createSessionIndex(options: SessionIndexOptions): SessionIndex {
   }
 
   const build = async (gen: number): Promise<RecordingsListError | undefined> => {
+    let refused = 0
+    try {
+      return await buildFiles(gen, (count) => (refused += count))
+    } finally {
+      // One line per build that skipped any (not per file or row); not for an abandoned build.
+      if (refused > 0 && gen === generation) {
+        options.logger?.info(FILES_SKIPPED_MESSAGE, { refused })
+      }
+    }
+  }
+
+  const buildFiles = async (
+    gen: number,
+    onRefused: (count: number) => void
+  ): Promise<RecordingsListError | undefined> => {
     const fresh: Entries = new Map()
     const sizes = new Map<string, number>()
     const listed = await listDayFiles(options.dir, uid)
@@ -214,6 +250,7 @@ export function createSessionIndex(options: SessionIndexOptions): SessionIndex {
       })
       if (gen !== generation) return undefined
       if (summary.error) return failed('store-refused')
+      if (summary.refused > 0) onRefused(summary.refused)
       // Let IPC, timers and ingest run between files.
       await nextTurn()
       if (gen !== generation) return undefined
@@ -367,6 +404,8 @@ export function createRecordingsListing(options: {
    * when it throws) the state follows `recording`: on / off.
    */
   recordingState?: () => RecordingState
+  /** Called with the error code of a failed listing (`createListFailureLog`; US-008). */
+  onListFailed?: (reason: RecordingsListError) => void
 }): RecordingsListing {
   let handles = new Map<number, ListedSession>()
   /** Handles never repeat within a run, so a stale one cannot point at a new row. */
@@ -424,7 +463,14 @@ export function createRecordingsListing(options: {
         recording,
         recordingState
       }
-      if (listing.error) result.error = listing.error
+      if (listing.error) {
+        result.error = listing.error
+        try {
+          options.onListFailed?.(listing.error)
+        } catch {
+          // Logging must never break the listing.
+        }
+      }
       return result
     },
     resolve(handle) {
