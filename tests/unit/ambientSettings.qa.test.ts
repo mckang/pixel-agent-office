@@ -51,7 +51,13 @@ describe('QA US-007 AC4: loading the new keys', () => {
     writeFileSync(join(dir, PREFS_FILE_NAME), text, { mode: 0o600 })
     const logger = fakeLogger()
     const prefs = createPrefsStore({ dir, logger }).get()
-    expect(prefs).toEqual({ ...old, ambientLife: true, dayNight: true, sound: false })
+    expect(prefs).toEqual({
+      ...old,
+      ambientLife: true,
+      dayNight: true,
+      sound: false,
+      recordSessions: true
+    })
     expect(logger.lines).toEqual([])
     expect(readFileSync(join(dir, PREFS_FILE_NAME), 'utf8')).toBe(text)
   })
@@ -127,6 +133,7 @@ describe('QA US-007 AC1: Sound is absent everywhere while SOUND_TOGGLE_VISIBLE i
       ambientLife: true,
       dayNight: true,
       sound: true,
+      recordSessions: true,
       onToggle: () => undefined
     })
     const all: string[] = []

@@ -6,8 +6,14 @@ import { CommandPanel } from './CommandPanel'
 import { DebugLog } from './DebugLog'
 import { DetailPanel } from './DetailPanel'
 import { Drawer, DRAWER_ID } from './Drawer'
+import { HistoryPanel } from './HistoryPanel'
 import { HooksPanel } from './HooksPanel'
 import { OfficeView } from './OfficeView'
+import { ReplayBar, ReplayNotice } from './ReplayBar'
+import { useReplayBarShown } from './replayHooks'
+import { escapeAction } from './replayBarModel'
+import { escapeLeavesReplay } from './replaySession'
+import { replaySession } from './sharedReplaySession'
 import { SessionsPanel } from './SessionsPanel'
 import { StatusBar } from './StatusBar'
 import { WindowSettings } from './WindowSettings'
@@ -68,8 +74,12 @@ export function App(): React.JSX.Element {
         setOpen(!openRef.current)
       } else if (action === 'close' && !event.defaultPrevented) {
         // A panel that handled Escape itself (e.g. cancelled the Hooks preview) prevents default.
-        // The drawer closes first; with it closed, Escape clears the selected character (US-005).
-        if (openRef.current) setOpen(false)
+        // The drawer closes first; with it closed, Escape leaves a replay or cancels one still
+        // starting (replay US-003), else clears the selected character (US-005).
+        const session = replaySession()
+        const next = escapeAction(openRef.current, escapeLeavesReplay(session.get()))
+        if (next === 'close-drawer') setOpen(false)
+        else if (next === 'exit-replay') session.exit()
         else selection.clear()
       }
     }
@@ -77,14 +87,20 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setOpen])
 
+  // replay US-003: a successful start closes the drawer so the replayed office is in view.
+  const onReplayStarted = useCallback(() => setOpen(false), [setOpen])
+  const replayBar = useReplayBarShown()
+
   return (
     <main className="app">
-      <div className="stage">
+      <div className={replayBar ? 'stage stage-replaying' : 'stage'}>
         <OfficeView obstacleRef={toggleRef} hideTargets={hideTargets} />
         <DetailPanel compact={compact} hideTargets={hideTargets} />
         <Drawer open={drawerOpen}>
           {/* command-center US-001: run a task in a recent project. */}
           <CommandPanel visible={drawerOpen} />
+          {/* replay US-002: recorded sessions (ADR-012: a drawer section, the drawer has no tabs). */}
+          <HistoryPanel visible={drawerOpen} onReplayStarted={onReplayStarted} />
           {/* The drawer covers a right-docked detail panel: a row click closes it. */}
           <SessionsPanel
             onSessionSelected={closeDrawer}
@@ -108,6 +124,9 @@ export function App(): React.JSX.Element {
         >
           ≡{toggleAttention && <span className="drawer-toggle-badge" aria-hidden="true" />}
         </button>
+        {/* replay US-003: bottom replay bar (only while replaying) and its end notice. */}
+        <ReplayBar fallbackFocusRef={toggleRef} />
+        <ReplayNotice />
       </div>
       <footer className="status-bar">
         <StatusBar />

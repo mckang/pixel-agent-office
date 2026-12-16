@@ -32,14 +32,18 @@ const FIXED_LABELS = [
   'Office',
   'Ambient life',
   'Day/night',
+  // replay US-005: Record sessions and Delete all recordings… in the Office section.
+  'Record sessions',
+  'Delete all recordings…',
   '---',
   QUIT
 ]
 /** office-life US-007 preference defaults, part of every prefs object. */
-const OFFICE_PREFS = { ambientLife: true, dayNight: true, sound: false }
+const OFFICE_PREFS = { ambientLife: true, dayNight: true, sound: false, recordSessions: true }
 const OFFICE_ITEMS = [
   { label: 'Ambient life', enabled: true, checked: true },
-  { label: 'Day/night', enabled: true, checked: true }
+  { label: 'Day/night', enabled: true, checked: true },
+  { label: 'Record sessions', enabled: true, checked: true }
 ]
 
 const apps: LaunchedApp[] = []
@@ -424,14 +428,14 @@ test('prefs / mute IPC validate their arguments', async () => {
     badKey: 'rejected',
     protoKey: 'rejected',
     badValue: 'rejected',
-    good: 'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false}',
+    good: 'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false,"recordSessions":true}',
     muteEmpty: 'rejected',
     muteLong: 'rejected',
     muteBadFlag: 'rejected',
     mute: 'ok:true',
     unmute: 'ok:false',
     after:
-      'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false}'
+      'ok:{"notifications":true,"alwaysOnTop":false,"compact":true,"hideTargets":false,"ambientLife":true,"dayNight":true,"sound":false,"recordSessions":true}'
   })
 })
 

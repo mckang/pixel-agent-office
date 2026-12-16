@@ -120,6 +120,47 @@ export interface PixelOfficeApi {
    * one request id. A no-op for an unknown or already answered request; never throws for refusals.
    */
   readonly decideRun: (request: RunDecideRequest) => Promise<RunDecideResult>
+  /**
+   * Deletes every recording after the user confirmed it in main's native dialog (replay US-005).
+   * Takes no argument; never throws for refusals.
+   */
+  readonly deleteRecordings: () => Promise<RecordingsDeleteResult>
+  /**
+   * The recorded sessions, newest first (replay US-002). Takes no argument; row handles are
+   * valid until the next listing or delete. Never throws for refusals.
+   */
+  readonly listRecordings: () => Promise<RecordingsListResult>
+  /**
+   * Called (no payload) after the recordings changed in main: deleted from any path (app menu,
+   * tray, History) or recording turned on / off (replay US-002). Re-list with `listRecordings`;
+   * returns an unsubscribe function.
+   */
+  readonly onRecordingsChanged: (callback: () => void) => () => void
+  /**
+   * Replays a recorded session (replay US-003): `handle` is a row handle of the latest
+   * `listRecordings`. One replay at a time, owned by this window; starting another replaces it.
+   * Never throws for refusals (a refusal also sends `pixel:replay-ended`).
+   */
+  readonly startReplay: (handle: number) => Promise<ReplayStartResult>
+  /** Ends this window's replay (reason `user`); false when it has none. */
+  readonly stopReplay: () => Promise<boolean>
+  /** Plays this window's replay (from the start again when it is at the end); false when none. */
+  readonly playReplay: () => Promise<boolean>
+  /** Pauses this window's replay; false when it has none. */
+  readonly pauseReplay: () => Promise<boolean>
+  /** Sets the replay speed (1, 4 or 16; anything else rejects); false when there is no replay. */
+  readonly setReplaySpeed: (speed: ReplaySpeed) => Promise<boolean>
+  /**
+   * Seeks this window's replay to `offset` ms after the session's first event (the frame's
+   * `t - start`; `marks` use the same base), clamped to [0, end - start]. Play / pause is kept;
+   * a playing replay continues from there. Anything but a finite number rejects; false when
+   * there is no replay (replay US-004).
+   */
+  readonly seekReplay: (offset: number) => Promise<boolean>
+  /** Called with each replay frame (≤ 10/s, held while hidden); returns an unsubscribe. */
+  readonly onReplayState: (callback: (push: ReplayStatePush) => void) => () => void
+  /** Called once when this window's replay ends; returns an unsubscribe. */
+  readonly onReplayEnded: (callback: (ended: ReplayEnded) => void) => () => void
   /** Frame stats for E2E (demo gate only, office-renderer US-006); otherwise absent. */
   readonly perf?: PerfApi
   /** True when the office canvas exposes its scene summary for E2E; otherwise absent. */
@@ -133,7 +174,8 @@ export interface PixelOfficeApi {
 
 /**
  * Boolean UI preferences the renderer may read and set (ADR-004 §4). office-life US-007 (ADR-005
- * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off).
+ * §6): `ambientLife`, `dayNight` (default on) and `sound` (default off). replay US-005 (ADR-012
+ * decision 8): `recordSessions` (default on).
  */
 export const UI_PREF_KEYS = [
   'notifications',
@@ -142,7 +184,8 @@ export const UI_PREF_KEYS = [
   'hideTargets',
   'ambientLife',
   'dayNight',
-  'sound'
+  'sound',
+  'recordSessions'
 ] as const
 export type UiPrefKey = (typeof UI_PREF_KEYS)[number]
 export type UiPrefs = Record<UiPrefKey, boolean>
@@ -552,6 +595,106 @@ export type ProjectChooseResult =
   | { ok: true; key: string; name: string }
   | { ok: false; reason: ProjectChooseRefusal; message: string }
 
+/** Why deleting the recordings failed (replay US-005): fixed reasons, never a path. */
+export type RecordingsDeleteError = 'store-refused' | 'delete-failed' | 'dialog-failed'
+
+/** Result of `pixel:recordings-delete` (replay US-005). */
+export type RecordingsDeleteResult =
+  { deleted: number } | { cancelled: true } | { error: RecordingsDeleteError }
+
+/** Why the recordings could not be listed (replay US-002): fixed reasons, never a path. */
+export type RecordingsListError = 'store-refused' | 'read-failed'
+
+/**
+ * One recorded session as the History list shows it (replay US-002). `handle` is an opaque
+ * number valid for the listing it came from only; no session id, path or day name is sent.
+ */
+export interface RecordingRow {
+  handle: number
+  /** Project basename, display-sanitised ('' when the session had none). */
+  project: string
+  /** First recorded event (ms since the epoch). */
+  startedAt: number
+  /** First to last recorded event. */
+  durationMs: number
+  /** Most agents at once (main + subagents). */
+  agents: number
+  /** Approval waits (permission prompts). */
+  waits: number
+  /** `ended` (SessionEnd seen), `live` (in the office now) or `quiet` (neither). */
+  state: 'ended' | 'quiet' | 'live'
+  /** Recorded events. */
+  events: number
+  /** Some of its records were pruned: a replay would be incomplete. */
+  unavailable?: true
+}
+
+/** Result of `pixel:recordings-list` (replay US-002): newest first, at most 200 rows. */
+export interface RecordingsListResult {
+  rows: RecordingRow[]
+  /** Recorded sessions in total (rows are capped). */
+  total: number
+  /** Recording is on (preference on and not turned off by an error). */
+  recording: boolean
+  error?: RecordingsListError
+}
+
+/** Replay speeds (ADR-012 decision 5). */
+export const REPLAY_SPEEDS = [1, 4, 16] as const
+export type ReplaySpeed = (typeof REPLAY_SPEEDS)[number]
+
+export function isReplaySpeed(value: unknown): value is ReplaySpeed {
+  return value === 1 || value === 4 || value === 16
+}
+
+/**
+ * One replay frame, `pixel:replay-state` (replay US-003, ADR-012 decision 5). Sent only to the
+ * window that started the replay, at most 10/s, held while that window is hidden (the latest
+ * frame arrives on show). `state` holds the replayed session only (no tenx, runs or mutes) and
+ * is built by the same reducer as live state; it must never feed attention (tray, notifications,
+ * sounds, approval cards, cues).
+ */
+export interface ReplayStatePush {
+  /** The row handle the replay was started with. */
+  handle: number
+  state: OfficeState
+  /**
+   * The replay's current position on the recording's clock (ms since the epoch,
+   * `start ≤ t ≤ end`). Use it as "now" for anything time-based in the replayed state.
+   */
+  t: number
+  /** First and last recorded event (ms since the epoch). */
+  start: number
+  end: number
+  playing: boolean
+  speed: ReplaySpeed
+  /** Only the first REPLAY_MAX_EVENTS events of the session are replayed. */
+  truncated: boolean
+  /**
+   * Where approval waits began (the reducer's rule: a session gets a new `waitingSince`; a
+   * second prompt during the same wait adds none), ms after `start`, ascending, deduped, the
+   * same for every frame of a replay. At most REPLAY_MAX_MARKS (200); more are thinned evenly,
+   * first and last kept (replay US-004).
+   */
+  marks: number[]
+}
+
+/** Why a replay ended (fixed reasons). */
+export type ReplayEndReason = 'user' | 'deleted' | 'window-closed' | 'quit' | 'error' | 'invalid'
+
+/** `pixel:replay-ended` payload. */
+export interface ReplayEnded {
+  reason: ReplayEndReason
+}
+
+/** Why a replay did not start: a stale/unknown handle or nothing replayable, or a read error. */
+export type ReplayStartError = 'invalid' | 'error'
+
+/** Result of `pixel:replay-start`. */
+export type ReplayStartResult =
+  | { ok: true; start: number; end: number; events: number; truncated: boolean }
+  | { ok: false; error: ReplayStartError }
+
 /** The confirmation shown before the first run in a folder (ADR-011 decision 2, verbatim). */
 export const PROJECT_TRUST_WARNING =
   "Claude Code runs here without its usual trust prompt; this folder's Claude Code settings (allow rules, hooks, MCP servers) apply without asking. Trust this folder?"
@@ -649,7 +792,29 @@ export const IPC_CHANNELS = {
   /** renderer -> main (invoke, `RunStopRequest`): returns `RunStopResult` (`runs:stop`) */
   runsStop: 'pixel:runs-stop',
   /** renderer -> main (invoke, `RunDecideRequest`): returns `RunDecideResult` (`runs:decide`) */
-  runsDecide: 'pixel:runs-decide'
+  runsDecide: 'pixel:runs-decide',
+  /** renderer -> main (invoke, no arguments): returns `RecordingsDeleteResult` (replay US-005) */
+  recordingsDelete: 'pixel:recordings-delete',
+  /** renderer -> main (invoke, no arguments): returns `RecordingsListResult` (replay US-002) */
+  recordingsList: 'pixel:recordings-list',
+  /** main -> renderer: no payload; the recordings changed (deleted / recording toggled, US-002) */
+  recordingsChanged: 'pixel:recordings-changed',
+  /** renderer -> main (invoke, row handle): returns `ReplayStartResult` (replay US-003) */
+  replayStart: 'pixel:replay-start',
+  /** renderer -> main (invoke, no arguments): returns boolean */
+  replayStop: 'pixel:replay-stop',
+  /** renderer -> main (invoke, no arguments): returns boolean */
+  replayPlay: 'pixel:replay-play',
+  /** renderer -> main (invoke, no arguments): returns boolean */
+  replayPause: 'pixel:replay-pause',
+  /** renderer -> main (invoke, `ReplaySpeed`): returns boolean */
+  replaySpeed: 'pixel:replay-speed',
+  /** renderer -> main (invoke, finite number: ms after the session's start): returns boolean */
+  replaySeek: 'pixel:replay-seek',
+  /** main -> renderer: `ReplayStatePush` (owning window only, ≤ 10/s, held while hidden) */
+  replayState: 'pixel:replay-state',
+  /** main -> renderer: `ReplayEnded` */
+  replayEnded: 'pixel:replay-ended'
 } as const
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS]

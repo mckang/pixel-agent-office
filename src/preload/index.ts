@@ -15,6 +15,11 @@ import {
   type ProjectOption,
   type ProjectChooseResult,
   type ProjectTrustResult,
+  type RecordingsDeleteResult,
+  type RecordingsListResult,
+  type ReplayEnded,
+  type ReplayStartResult,
+  type ReplayStatePush,
   type RunDecideResult,
   type RunStopResult,
   type RunStartResult,
@@ -176,6 +181,45 @@ const api: PixelOfficeApi = {
       requestId: request?.requestId,
       decision: request?.decision
     }) as Promise<RunDecideResult>,
+  // No argument: main asks for confirmation in its own dialog (replay US-005).
+  deleteRecordings: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.recordingsDelete) as Promise<RecordingsDeleteResult>,
+  // No argument: main lists from its own index; rows carry opaque handles only (replay US-002).
+  listRecordings: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.recordingsList) as Promise<RecordingsListResult>,
+  // Nothing from main is passed on: the callback only learns that it should re-list.
+  onRecordingsChanged: (callback) => {
+    const listener = (): void => callback()
+    ipcRenderer.on(IPC_CHANNELS.recordingsChanged, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.recordingsChanged, listener)
+    }
+  },
+  // Replay (US-003): the handle is the only argument main takes; it is checked there.
+  startReplay: (handle) =>
+    ipcRenderer.invoke(IPC_CHANNELS.replayStart, handle) as Promise<ReplayStartResult>,
+  stopReplay: () => ipcRenderer.invoke(IPC_CHANNELS.replayStop) as Promise<boolean>,
+  playReplay: () => ipcRenderer.invoke(IPC_CHANNELS.replayPlay) as Promise<boolean>,
+  pauseReplay: () => ipcRenderer.invoke(IPC_CHANNELS.replayPause) as Promise<boolean>,
+  setReplaySpeed: (speed) =>
+    ipcRenderer.invoke(IPC_CHANNELS.replaySpeed, speed) as Promise<boolean>,
+  // replay US-004: ms after the session's start; main checks it is finite and clamps it.
+  seekReplay: (offset) => ipcRenderer.invoke(IPC_CHANNELS.replaySeek, offset) as Promise<boolean>,
+  onReplayState: (callback) => {
+    const listener = (_event: IpcRendererEvent, push: ReplayStatePush): void => callback(push)
+    ipcRenderer.on(IPC_CHANNELS.replayState, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.replayState, listener)
+    }
+  },
+  onReplayEnded: (callback) => {
+    const listener = (_event: IpcRendererEvent, ended: ReplayEnded): void =>
+      callback({ reason: ended?.reason })
+    ipcRenderer.on(IPC_CHANNELS.replayEnded, listener)
+    return () => {
+      ipcRenderer.removeListener(IPC_CHANNELS.replayEnded, listener)
+    }
+  },
   ...(instrument.has('perf') && { perf: createPerfApi() }),
   ...(instrument.has('scene') && { sceneProbe: true as const }),
   ...(instrument.has('scene') && localTime !== undefined && localTime < 1440 && { localTime })

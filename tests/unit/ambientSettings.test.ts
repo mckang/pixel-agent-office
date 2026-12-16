@@ -23,7 +23,8 @@ const PREFS: UiPrefs = {
   hideTargets: false,
   ambientLife: true,
   dayNight: true,
-  sound: false
+  sound: false,
+  recordSessions: true
 }
 
 describe('app menu: View › office toggles', () => {
@@ -34,7 +35,8 @@ describe('app menu: View › office toggles', () => {
     alwaysOnTop: false,
     ambientLife: true,
     dayNight: false,
-    sound: false
+    sound: false,
+    recordSessions: true
   }
 
   it('Ambient Life and Day/Night checkboxes after the window options; Sound hidden', () => {

@@ -145,6 +145,8 @@ test('packaged app opens the window and serves /health on the configured port', 
     'chooseProject',
     // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
     'decideRun',
+    // replay US-005: Delete All Recordings (trusted IPC, no argument; main's native confirm).
+    'deleteRecordings',
     'dismissTokenNotice',
     'getHooksStatus',
     'getIngestStats',
@@ -153,19 +155,33 @@ test('packaged app opens the window and serves /health on the configured port', 
     'getStatus',
     // command-center US-001: recent project keys / names and run start (trusted IPC).
     'listProjects',
+    // replay US-002: recorded sessions for History (no argument; opaque row handles only).
+    'listRecordings',
     // appEnv pins the lighting to noon (PIXEL_OFFICE_LOCAL_TIME, scene gate; office-life US-005).
     'localTime',
     'muteSession',
     'onEvent',
     'onPrefs',
+    // replay US-002: "recordings changed" push (no payload; History re-lists).
+    'onRecordingsChanged',
+    // replay US-003: replay control (trusted IPC; handle / speed checked in main) and its pushes.
+    'onReplayEnded',
+    'onReplayState',
     'onSelectSession',
     'onState',
     'onStatus',
+    'pauseReplay',
     'planHooks',
+    'playReplay',
     // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv) and isolate userData; absent otherwise.
     'sceneProbe',
+    // replay US-004: seek (trusted IPC; a finite number, clamped in main).
+    'seekReplay',
     'setPref',
+    'setReplaySpeed',
+    'startReplay',
     'startRun',
+    'stopReplay',
     // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
     'stopRun',
     // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
@@ -319,7 +335,9 @@ test('menu bar icon in the packaged app: tray created, preferences written 0600,
     // office-life US-007: ambience and day/night on, sound off by default.
     ambientLife: true,
     dayNight: true,
-    sound: false
+    sound: false,
+    // replay US-005: recording on by default.
+    recordSessions: true
   })
   const file = join(app.userDataDir, 'preferences.json')
   expect(statSync(file).mode & 0o777).toBe(0o600)

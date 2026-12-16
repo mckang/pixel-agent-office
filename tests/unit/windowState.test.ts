@@ -578,6 +578,7 @@ describe('app menu template', () => {
       ambientLife: true,
       dayNight: true,
       sound: false,
+      recordSessions: true,
       onToggle: (key) => toggled.push(key)
     })
     expect(template.map((i) => i.role ?? i.label)).toEqual([

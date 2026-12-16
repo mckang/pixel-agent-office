@@ -27,8 +27,10 @@ import {
   instrumentationFor,
   testApprovalTimeoutMsFor,
   testClaudePathFor,
+  testConfirmDeleteFor,
   testFolderDialogFor,
   testFolderPicker,
+  testRecordOverridesFor,
   testRunIdleMsFor
 } from './demo/gate'
 import { startDemoScenario } from './demo/scenario'
@@ -51,6 +53,11 @@ import {
 import { createElectronNotificationSink } from './notifyView'
 import { createPrefsStore, type PrefsStore } from './prefs'
 import { createProjectList } from './projects'
+import { createRecordingsControl } from './replay/control'
+import { createReplayController } from './replay/controller'
+import { createRecordingsListing, createSessionIndex } from './replay/sessionIndex'
+import { RECORDINGS_DIR } from './replay/retention'
+import { createRecorder } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
 import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
 import {
@@ -454,7 +461,7 @@ function prefersReducedMotion(): boolean {
  * checkmarks follow the preferences, whoever changed them (tray, drawer). The Reduce motion
  * label is read when the menu is built (at startup); the tray re-reads it on every rebuild.
  */
-function startAppMenu(prefs: PrefsStore): void {
+function startAppMenu(prefs: PrefsStore, onDeleteRecordings: () => void): void {
   const current = prefs.get()
   const menu = Menu.buildFromTemplate(
     appMenuTemplate({
@@ -463,8 +470,10 @@ function startAppMenu(prefs: PrefsStore): void {
       ambientLife: current.ambientLife,
       dayNight: current.dayNight,
       sound: current.sound,
+      recordSessions: current.recordSessions,
       reducedMotion: prefersReducedMotion(),
-      onToggle: (key) => prefs.set(key, !prefs.get()[key])
+      onToggle: (key) => prefs.set(key, !prefs.get()[key]),
+      onDeleteRecordings
     })
   )
   const replaced = Menu.getApplicationMenu()
@@ -606,6 +615,94 @@ async function main(): Promise<void> {
   })
   bus.on('event', (event) => stateStore.apply(event))
   stateStore.start()
+  // Preferences (ADR-004 §4); created here because the recorder follows `recordSessions`.
+  const prefs = createPrefsStore({
+    dir: app.getPath('userData'),
+    logger: createLogger({ scope: 'prefs', file: logFile })
+  })
+  // Replay recorder (replay US-001, ADR-012): allow-listed records of every accepted event,
+  // queued here (the bus runs after the 202) and written in batches off the ingest path.
+  // E2E only (unpackaged + scene probe): short flush, small caps and a fake clock.
+  const recordOverrides = testRecordOverridesFor(process.env, app.isPackaged, instrumentation)
+  const replayLogger = createLogger({ scope: 'replay', file: logFile })
+  if (Object.keys(recordOverrides).length > 0) replayLogger.warn('recorder test override enabled')
+  const recordingsDir = join(app.getPath('userData'), RECORDINGS_DIR)
+  // US-005 (ADR-012 decision 8): the `recordSessions` preference, read for every event (cached).
+  let recordSessions = prefs.get().recordSessions
+  // US-002: the History list's session index, built lazily from the store on the first listing
+  // and then fed with what the writer puts on disk. Live = the session is in the live store.
+  const sessionIndex = createSessionIndex({
+    dir: recordingsDir,
+    isLive: (sessionId) => Object.hasOwn(stateStore.getState().sessions, sessionId)
+  })
+  const recorder = createRecorder({
+    dir: recordingsDir,
+    logger: replayLogger,
+    // Nothing is queued while all recordings are being deleted (it could land in a doomed file).
+    enabled: () => recordSessions && !recordings.deleting,
+    onWritten: (records, day, ends) => sessionIndex.add(records, day, ends),
+    ...recordOverrides
+  })
+  const recordingsListing = createRecordingsListing({
+    index: sessionIndex,
+    recording: () => recordSessions && recorder.writer.enabled
+  })
+  // US-005: Delete All Recordings… (app menu, tray, `pixel:recordings-delete`). Confirmed in a
+  // native dialog in main; E2E only (unpackaged + scene probe): a fixed answer instead.
+  const testConfirmDelete = testConfirmDeleteFor(process.env, app.isPackaged, instrumentation)
+  if (testConfirmDelete !== undefined) replayLogger.warn('delete confirm test override enabled')
+  const recordings = createRecordingsControl<WebContents>({
+    dir: recordingsDir,
+    recorder,
+    logger: replayLogger,
+    confirm: async (sender) => {
+      if (testConfirmDelete !== undefined) return testConfirmDelete
+      const options: Electron.MessageBoxOptions = {
+        type: 'warning',
+        buttons: ['Cancel', 'Delete'],
+        defaultId: 0,
+        cancelId: 0,
+        message: 'Delete all recordings?',
+        detail: 'Every recorded session on this Mac is removed. This cannot be undone.'
+      }
+      const win =
+        (sender && BrowserWindow.fromWebContents(sender)) ?? BrowserWindow.getFocusedWindow()
+      const result = win
+        ? await dialog.showMessageBox(win, options)
+        : await dialog.showMessageBox(options)
+      return result.response === 1
+    }
+  })
+  const deleteRecordings = (): void => void recordings.deleteAll()
+  // US-002 (QA-US002-M1): an open History list re-lists after a delete from any path (app menu,
+  // tray, IPC) or a recording toggle; becomes the `pixel:recordings-changed` push.
+  const recordingsChanged = new Set<() => void>()
+  const notifyRecordingsChanged = (): void => {
+    for (const listener of [...recordingsChanged]) {
+      try {
+        listener()
+      } catch (error) {
+        replayLogger.error('recordings change listener failed', {
+          message: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+  }
+  // The files are gone (or partly): old handles stop resolving, the next listing rebuilds.
+  recordings.onDeleted(() => {
+    recordingsListing.reset()
+    notifyRecordingsChanged()
+  })
+  // Turned off: what is queued or being written is dropped at once; turned on: from now on only.
+  prefs.onChange((next, changed) => {
+    if (changed !== 'recordSessions' || next.recordSessions === recordSessions) return
+    recordSessions = next.recordSessions
+    replayLogger.info(recordSessions ? 'recording turned on' : 'recording turned off')
+    if (!recordSessions) void recorder.reset()
+    notifyRecordingsChanged()
+  })
+  bus.on('event', (event) => recorder.record(event))
+  recorder.start()
   // 10x whiteboard (tenx-board US-001, ADR-008): session cwds stay in this main-only registry;
   // the board service polls `<cwd>/.10x/state.json` only while a window is visible.
   const tenxRegistry = createSessionCwdRegistry()
@@ -716,7 +813,8 @@ async function main(): Promise<void> {
       approvals.closeAll()
       permissionRefusals.flush()
     },
-    () => runs.stopAll()
+    () => runs.stopAll(),
+    () => recorder.stop()
   ]
   stopOnQuit(quitTasks)
   // Last resort (forced exit, crash in a quit task): no run's process group outlives the app.
@@ -746,11 +844,7 @@ async function main(): Promise<void> {
   // One limit per run, shared by every window and reload (US-002 AC1).
   const consoleErrors = createConsoleErrorForwarder(logger)
   app.on('before-quit', () => consoleErrors.flush())
-  // Preferences (ADR-004 §4) and runtime notification mutes (used by US-004).
-  const prefs = createPrefsStore({
-    dir: app.getPath('userData'),
-    logger: createLogger({ scope: 'prefs', file: logFile })
-  })
+  // Runtime notification mutes (used by US-004); preferences are created before the recorder.
   const mutes = createMuteStore()
   // A muted session stays muted until it ends (US-004 AC3).
   bus.on('event', (event) => {
@@ -773,7 +867,7 @@ async function main(): Promise<void> {
     logger: createLogger({ scope: 'window', file: logFile })
   })
   app.on('before-quit', () => windowState.flush())
-  startAppMenu(prefs)
+  startAppMenu(prefs, deleteRecordings)
   focusOnSecondInstance(openWindow)
   // Ingest counters for the debug view (US-007 AC2); never served on /health.
   const counters = createIngestCounters()
@@ -829,8 +923,33 @@ async function main(): Promise<void> {
     prefs,
     mutes,
     tenx,
-    runs: { manager: runs, projects, approvals, pickFolder }
+    runs: { manager: runs, projects, approvals, pickFolder },
+    recordings: {
+      deleteAll: (sender) => recordings.deleteAll(sender),
+      list: () => recordingsListing.list(),
+      onChange: (listener) => {
+        recordingsChanged.add(listener)
+      }
+    },
+    // US-003 (ADR-012 decision 5): replay in main, isolated from live state — it gets only the
+    // listing's resolver and the store dir, never the store, bus, tray, notifications or mutes.
+    replay: (output) =>
+      createReplayController({
+        dir: recordingsDir,
+        resolve: (handle) => recordingsListing.resolve(handle),
+        output,
+        onError: (error) =>
+          replayLogger.error('replay failed', {
+            message: error instanceof Error ? error.name : 'ERROR'
+          })
+      })
   })
+  // Delete-all ends the replay before any file goes (US-005 hook); so does quitting.
+  const replayController = pushes.replay
+  if (replayController) {
+    recordings.onBeforeDelete(() => replayController.end('deleted'))
+    app.on('before-quit', () => replayController.end('quit'))
+  }
 
   openWindow()
   // Dock click / relaunch while the window is hidden in the tray: show it again.
@@ -895,6 +1014,9 @@ async function main(): Promise<void> {
           break
         case 'mute':
           mutes.set(action.sessionId, action.muted)
+          break
+        case 'deleteRecordings':
+          deleteRecordings()
           break
         case 'quit':
           app.quit()

@@ -564,7 +564,8 @@ describe('tray mute submenu', () => {
     hideTargets: false,
     ambientLife: true,
     dayNight: true,
-    sound: false
+    sound: false,
+    recordSessions: true
   }
   function stateWith(...ids: string[]): OfficeState {
     let state = initialState()

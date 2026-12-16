@@ -257,7 +257,9 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
       // office-life US-007: no fail-closed rule for these; their defaults.
       ambientLife: true,
       dayNight: true,
-      sound: false
+      sound: false,
+      // replay US-005 T2: recording fails closed like Hide targets.
+      recordSessions: false
     })
     const log = join(dir, 'logs', 'main.log')
     await expect.poll(() => readFileSync(log, 'utf8')).toContain(warning)
@@ -281,7 +283,8 @@ test('QA: hostile preferences files at launch → defaults with Hide targets on 
         hideTargets: false,
         ambientLife: true,
         dayNight: true,
-        sound: false
+        sound: false,
+        recordSessions: false
       })
     }
     if (dir === viaLink) {

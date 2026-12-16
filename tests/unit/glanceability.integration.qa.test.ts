@@ -22,7 +22,8 @@ const PREFS: UiPrefs = {
   hideTargets: false,
   ambientLife: true,
   dayNight: true,
-  sound: false
+  sound: false,
+  recordSessions: true
 }
 
 function clock(): TrayTimers & { now: () => number; advance: (ms: number) => void } {

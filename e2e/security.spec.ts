@@ -72,6 +72,8 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'chooseProject',
       // command-center US-003: Allow / Deny for a pending approval (trusted IPC, shape-checked).
       'decideRun',
+      // replay US-005: Delete All Recordings (no argument; main's confirm dialog).
+      'deleteRecordings',
       'dismissTokenNotice',
       'getHooksStatus',
       'getIngestStats',
@@ -80,20 +82,34 @@ test('renderer has no Node globals and only the typed preload API', async () => 
       'getStatus',
       // command-center US-001: recent project keys / names and run start (trusted IPC).
       'listProjects',
+      // replay US-002: recorded sessions for History (no argument; opaque row handles only).
+      'listRecordings',
       // E2E runs pin the lighting to noon (PIXEL_OFFICE_LOCAL_TIME=720, scene gate only;
       // office-life US-005); absent in normal runs.
       'localTime',
       'muteSession',
       'onEvent',
       'onPrefs',
+      // replay US-002: "recordings changed" push (no payload; History re-lists).
+      'onRecordingsChanged',
+      // replay US-003: replay control (trusted IPC; handle / speed checked in main) and its pushes.
+      'onReplayEnded',
+      'onReplayState',
       'onSelectSession',
       'onState',
       'onStatus',
+      'pauseReplay',
       'planHooks',
+      'playReplay',
       // E2E runs set PIXEL_OFFICE_SCENE_PROBE=1 (appEnv); absent in normal runs (US-006).
       'sceneProbe',
+      // replay US-004: seek (trusted IPC; a finite number, clamped in main).
+      'seekReplay',
       'setPref',
+      'setReplaySpeed',
+      'startReplay',
       'startRun',
+      'stopReplay',
       // command-center US-004: stop a live run (trusted IPC, run id shape-checked).
       'stopRun',
       // command-center ADR-011: the user's explicit trust for a run folder (trusted IPC).
