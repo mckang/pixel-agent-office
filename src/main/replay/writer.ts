@@ -8,7 +8,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, chmod, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { IngestEvent } from '../../shared/types'
+import type { IngestEvent, RecordingState } from '../../shared/types'
 import type { Logger } from '../logger'
 import { encodeRecord, recordFields, type ReplayRecord } from './record'
 import {
@@ -150,6 +150,11 @@ export interface WriterOptions {
   dayOf?: (t: number) => string
   /** Called once when recording turns off (after the warn line). */
   onDisable?: (reason: string) => void
+  /**
+   * Called once when a day reaches the daily cap (after the warn line; maintenance US-007).
+   * Must not throw (errors are swallowed).
+   */
+  onPause?: (day: string) => void
   /**
    * Called after records reached their day file (replay US-002: the session index follows the
    * store). `ends[i]` is the file offset right after record i's JSON (before its newline). Not
@@ -306,6 +311,11 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
           pausedDay = day
           stats.capped += group.length - count
           logger.warn(PAUSED_MESSAGE)
+          try {
+            options.onPause?.(day)
+          } catch {
+            // A failing callback must not break the writer.
+          }
           break
         }
         lines.push(line)
@@ -449,6 +459,11 @@ export interface RecorderOptions {
   uid?: number
   /** Records that reached the store (`WriterOptions.onWritten`; the session index, US-002). */
   onWritten?: WriterOptions['onWritten']
+  /**
+   * Called once per transition when the writer turns off after an error or a day first reaches
+   * the daily cap (maintenance US-007: History re-lists). Must not throw (errors are swallowed).
+   */
+  onStateChange?: () => void
 }
 
 export interface Recorder {
@@ -465,7 +480,25 @@ export interface Recorder {
    * turned off, or all recordings about to be deleted (replay US-005). Never rejects.
    */
   reset(): Promise<void>
+  /** The writer is paused at the daily cap for today (on the recorder's clock). */
+  pausedToday(): boolean
   readonly writer: RecordingWriter
+}
+
+/**
+ * The listing's `recordingState` (maintenance US-007). Precedence: off > failed > paused > on.
+ * `preference`: `recordSessions`; `failed`: the writer turned off after an error; `paused`: the
+ * writer is at the daily cap for today.
+ */
+export function recordingStateOf(state: {
+  preference: boolean
+  failed: boolean
+  paused: boolean
+}): RecordingState {
+  if (!state.preference) return 'off'
+  if (state.failed) return 'failed'
+  if (state.paused) return 'paused'
+  return 'on'
 }
 
 export function createRecorder(options: RecorderOptions): Recorder {
@@ -477,6 +510,13 @@ export function createRecorder(options: RecorderOptions): Recorder {
     if (retentionTimer !== undefined) clearInterval(retentionTimer)
     retentionTimer = undefined
   }
+  const stateChanged = (): void => {
+    try {
+      options.onStateChange?.()
+    } catch {
+      // A failing listener must not break the writer.
+    }
+  }
   const writer = createRecordingWriter({
     dir: options.dir,
     logger: options.logger,
@@ -485,7 +525,11 @@ export function createRecorder(options: RecorderOptions): Recorder {
     ...(options.queueMax !== undefined && { queueMax: options.queueMax }),
     ...(options.dayCapBytes !== undefined && { dayCapBytes: options.dayCapBytes }),
     dayOf: (t) => localDay(t + offset),
-    onDisable: stopRetention,
+    onDisable: () => {
+      stopRetention()
+      stateChanged()
+    },
+    onPause: stateChanged,
     ...(options.onWritten && { onWritten: options.onWritten })
   })
 
@@ -529,6 +573,8 @@ export function createRecorder(options: RecorderOptions): Recorder {
       await writer.close()
     },
     reset: () => writer.reset(),
+    // The pause is per local day: once the day changes this is false even before reset().
+    pausedToday: () => writer.pausedDay !== undefined && writer.pausedDay === localDay(now()),
     writer
   }
 }

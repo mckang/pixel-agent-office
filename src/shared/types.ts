@@ -630,12 +630,25 @@ export interface RecordingRow {
 }
 
 /** Result of `pixel:recordings-list` (replay US-002): newest first, at most 200 rows. */
+/**
+ * Why new sessions are or are not recorded (maintenance US-007): `off` = the preference is off;
+ * `failed` = the writer turned off after an error this run (a relaunch resumes); `paused` = the
+ * daily cap was reached today (resumes the next local day); `on` otherwise. When several hold:
+ * off > failed > paused > on.
+ */
+export type RecordingState = 'on' | 'off' | 'failed' | 'paused'
+
 export interface RecordingsListResult {
   rows: RecordingRow[]
   /** Recorded sessions in total (rows are capped). */
   total: number
   /** Recording is on (preference on and not turned off by an error). */
   recording: boolean
+  /**
+   * Main always sends it; the renderer still treats a missing / unknown value like `recording`
+   * alone (maintenance US-007).
+   */
+  recordingState?: RecordingState
   error?: RecordingsListError
 }
 

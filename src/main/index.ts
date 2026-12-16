@@ -57,7 +57,7 @@ import { createRecordingsControl } from './replay/control'
 import { createReplayController } from './replay/controller'
 import { createRecordingsListing, createSessionIndex } from './replay/sessionIndex'
 import { RECORDINGS_DIR } from './replay/retention'
-import { createRecorder } from './replay/writer'
+import { createRecorder, recordingStateOf } from './replay/writer'
 import { describeError, logProcessErrors } from './processErrors'
 import { createCrashGuard, RENDERER_GAVE_UP_MESSAGE } from './rendererCrash'
 import {
@@ -629,6 +629,21 @@ async function main(): Promise<void> {
   const recordingsDir = join(app.getPath('userData'), RECORDINGS_DIR)
   // US-005 (ADR-012 decision 8): the `recordSessions` preference, read for every event (cached).
   let recordSessions = prefs.get().recordSessions
+  // US-002 (QA-US002-M1): an open History list re-lists after a delete from any path (app menu,
+  // tray, IPC), a recording toggle, or the writer failing off / pausing at the daily cap
+  // (maintenance US-007); becomes the `pixel:recordings-changed` push.
+  const recordingsChanged = new Set<() => void>()
+  const notifyRecordingsChanged = (): void => {
+    for (const listener of [...recordingsChanged]) {
+      try {
+        listener()
+      } catch (error) {
+        replayLogger.error('recordings change listener failed', {
+          message: error instanceof Error ? error.message : String(error)
+        })
+      }
+    }
+  }
   // US-002: the History list's session index, built lazily from the store on the first listing
   // and then fed with what the writer puts on disk. Live = the session is in the live store.
   const sessionIndex = createSessionIndex({
@@ -641,11 +656,19 @@ async function main(): Promise<void> {
     // Nothing is queued while all recordings are being deleted (it could land in a doomed file).
     enabled: () => recordSessions && !recordings.deleting,
     onWritten: (records, day, ends) => sessionIndex.add(records, day, ends),
+    // Once per transition (fail-off, first pause of a day): History says why nothing is recorded.
+    onStateChange: notifyRecordingsChanged,
     ...recordOverrides
   })
   const recordingsListing = createRecordingsListing({
     index: sessionIndex,
-    recording: () => recordSessions && recorder.writer.enabled
+    recording: () => recordSessions && recorder.writer.enabled,
+    recordingState: () =>
+      recordingStateOf({
+        preference: recordSessions,
+        failed: !recorder.writer.enabled,
+        paused: recorder.pausedToday()
+      })
   })
   // US-005: Delete All Recordings… (app menu, tray, `pixel:recordings-delete`). Confirmed in a
   // native dialog in main; E2E only (unpackaged + scene probe): a fixed answer instead.
@@ -674,20 +697,6 @@ async function main(): Promise<void> {
     }
   })
   const deleteRecordings = (): void => void recordings.deleteAll()
-  // US-002 (QA-US002-M1): an open History list re-lists after a delete from any path (app menu,
-  // tray, IPC) or a recording toggle; becomes the `pixel:recordings-changed` push.
-  const recordingsChanged = new Set<() => void>()
-  const notifyRecordingsChanged = (): void => {
-    for (const listener of [...recordingsChanged]) {
-      try {
-        listener()
-      } catch (error) {
-        replayLogger.error('recordings change listener failed', {
-          message: error instanceof Error ? error.message : String(error)
-        })
-      }
-    }
-  }
   // The files are gone (or partly): old handles stop resolving, the next listing rebuilds.
   recordings.onDeleted(() => {
     recordingsListing.reset()

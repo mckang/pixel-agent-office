@@ -17,7 +17,8 @@ import {
   MAIN_AGENT_ID,
   type RecordingRow,
   type RecordingsListError,
-  type RecordingsListResult
+  type RecordingsListResult,
+  type RecordingState
 } from '../../shared/types'
 import { LIMITS, sanitizeDisplay } from '../ingest/schema'
 import { STATE_LIMITS } from '../state/reducer'
@@ -361,6 +362,11 @@ export function createRecordingsListing(options: {
   index: SessionIndex
   /** True while sessions are being recorded (pref on, writer not failed). */
   recording: () => boolean
+  /**
+   * Why recording is or is not happening (maintenance US-007, `recordingStateOf`). Without it (or
+   * when it throws) the state follows `recording`: on / off.
+   */
+  recordingState?: () => RecordingState
 }): RecordingsListing {
   let handles = new Map<number, ListedSession>()
   /** Handles never repeat within a run, so a stale one cannot point at a new row. */
@@ -374,6 +380,18 @@ export function createRecordingsListing(options: {
           return options.recording() === true
         } catch {
           return false
+        }
+      })()
+      const recordingState = ((): RecordingState => {
+        const fallback: RecordingState = recording ? 'on' : 'off'
+        if (!options.recordingState) return fallback
+        try {
+          const state = options.recordingState()
+          return state === 'on' || state === 'off' || state === 'failed' || state === 'paused'
+            ? state
+            : fallback
+        } catch {
+          return fallback
         }
       })()
       const next = new Map<number, ListedSession>()
@@ -400,7 +418,12 @@ export function createRecordingsListing(options: {
         return row
       })
       handles = next
-      const result: RecordingsListResult = { rows, total: listing.total, recording }
+      const result: RecordingsListResult = {
+        rows,
+        total: listing.total,
+        recording,
+        recordingState
+      }
       if (listing.error) result.error = listing.error
       return result
     },
