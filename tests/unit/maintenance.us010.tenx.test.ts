@@ -272,9 +272,9 @@ describe('AC2 (TX-EPIC-I3): projects beyond the cap are not looked at', () => {
     expect(count(h.stats, cwd(16))).toBe(0)
     h.absent.add(cwd(3))
     await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
-    // p3 found absent this poll; p16 takes its slot on the next one.
-    await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
+    // p3 found absent this poll; p16 takes its slot in the same poll (US-010 T4, QA m3).
     expect(count(h.stats, cwd(16))).toBe(1)
+    expect(count(h.stats, cwd(3))).toBe(2)
     const names = h.service.board()!.projects.map((p) => p.project)
     expect(names).not.toContain('p3')
     expect(names.at(-1)).toBe('p16')

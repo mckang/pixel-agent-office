@@ -273,6 +273,8 @@ describe('AC5: one-shot shared by the listing and the replay read', () => {
 
 describe('re-verify r1 (m1/m2) edges', () => {
   it('m1: stall reported, reset, abandoned flush settles; records pushed meanwhile flush and a new stall gets its own pair', async () => {
+    // US-010 QA m4: the record pushed after the reset (recording on again) resumes the watch of
+    // the abandoned write, so its stall reported before the reset now gets its resumed.
     vi.useFakeTimers()
     const logger = spyLogger()
     const { io, writes } = controlledIo()
@@ -296,6 +298,7 @@ describe('re-verify r1 (m1/m2) edges', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(logger.calls).toEqual([
       ['warn', STALLED_MESSAGE, undefined],
+      ['info', RESUMED_MESSAGE, undefined],
       ['warn', STALLED_MESSAGE, undefined],
       ['info', RESUMED_MESSAGE, undefined]
     ])

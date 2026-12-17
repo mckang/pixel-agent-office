@@ -268,7 +268,7 @@ describe('QA US-010 tenx AC1: the per-root hold lasts until the real fs call set
     }
   })
 
-  it('show re-resolves every cwd: a known project whose walk now hangs drops off the board for that run (characterization)', async () => {
+  it('show re-resolves every cwd: a known project whose walk now hangs keeps its row as unknown (US-010 T4, m2)', async () => {
     const h = harness([A, B])
     h.service.setVisible(true)
     await vi.advanceTimersByTimeAsync(0)
@@ -278,14 +278,18 @@ describe('QA US-010 tenx AC1: the per-root hold lasts until the real fs call set
     h.hangFind.set(A, walk.promise)
     h.service.setVisible(true)
     await vi.advanceTimersByTimeAsync(TENX_CHECK_TIMEOUT_MS)
-    // The board is not frozen; the row of the project on the dead mount is gone (not `unknown`)
-    // until its walk settles. Pinned so a change is noticed.
-    expect(rows(h.service)).toEqual(['beta ok'])
+    // The board is not frozen; the project on the dead mount keeps its row (cached root) as
+    // `unknown` and is not stat'ed while its walk is pending.
+    expect(rows(h.service)).toEqual(['alpha unknown', 'beta ok'])
     expect(timeoutLines(h.logger.lines)).toEqual(['warn tenx board root-timeout'])
+    const aStats = count(h.stats, A)
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS * 3)
+    expect(count(h.stats, A)).toBe(aStats)
+    expect(rows(h.service)).toEqual(['alpha unknown', 'beta ok'])
     walk.resolve(A)
     h.hangFind.delete(A)
     await vi.advanceTimersByTimeAsync(TENX_POLL_MS * 2)
-    expect(rows(h.service)).toEqual(['beta ok', 'alpha ok'])
+    expect(rows(h.service)).toEqual(['alpha ok', 'beta ok'])
   })
 })
 
@@ -301,8 +305,9 @@ describe('QA US-010 tenx: a late result after a timeout', () => {
   // and then awaits checkStatus; a run publishing in between hands that object out, and the
   // chain later adds `stories` to it in place — the published board changes under a listener
   // with no onChange (the next run's publish then notifies). Invariant from service.ts
-  // ("the published board never changes under a listener").
-  it.fails('a board already published is never mutated by a late-settling check', async () => {
+  // ("the published board never changes under a listener"). Fixed in US-010 T4: the model is
+  // assigned only once complete, and a late result is published at once through onChange.
+  it('a board already published is never mutated by a late-settling check', async () => {
     let resolveStat!: (s: TenxStat) => void
     let resolveStatus!: (s: TenxFileStat) => void
     let first = true
@@ -329,9 +334,15 @@ describe('QA US-010 tenx: a late result after a timeout', () => {
     await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
     const published = service.board()!
     const before = JSON.stringify(published)
+    let changes = 0
+    service.onChange(() => changes++)
     resolveStatus(STATUS_STAT)
     await vi.advanceTimersByTimeAsync(0)
     expect(JSON.stringify(published)).toBe(before)
+    // US-010 T4: the late result is published at once, as a new board, through onChange.
+    expect(changes).toBe(1)
+    expect(service.board()).not.toBe(published)
+    expect(service.board()!.projects[0]!.stories).toHaveLength(1)
   })
 })
 
@@ -372,17 +383,17 @@ describe('QA US-010 tenx AC2: cap and `more`', () => {
     expect(h.service.board()!.more).toBe(40 - TENX_PROJECTS_MAX)
   })
 
-  it('a project inside the cap that lost its .10x: board is 15 + more 0 for one poll, then the next one fills in (characterization)', async () => {
+  it('a project inside the cap that lost its .10x: the next one fills its slot in the same poll (US-010 T4, m3)', async () => {
     const h = harness(all(17))
     h.service.setVisible(true)
     await vi.advanceTimersByTimeAsync(0)
     expect(h.service.board()!.more).toBe(1)
     h.absent.add(cwd(3))
     await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
-    // p16 has not been looked at yet and has no row: the one-poll view undercounts by one
-    // (`+1` disappears for ≤ one poll). Pinned as observed.
-    expect(h.service.board()!.projects).toHaveLength(TENX_PROJECTS_MAX - 1)
+    // p16 is checked in the same poll that found p3 absent: no 15-row gap.
+    expect(h.service.board()!.projects).toHaveLength(TENX_PROJECTS_MAX)
     expect(h.service.board()!.more).toBeUndefined()
+    expect(h.service.board()!.projects.at(-1)!.project).toBe('p16')
     await vi.advanceTimersByTimeAsync(TENX_POLL_MS)
     expect(h.service.board()!.projects).toHaveLength(TENX_PROJECTS_MAX)
     expect(h.service.board()!.projects.at(-1)!.project).toBe('p16')
@@ -640,7 +651,7 @@ describe('QA US-010 recorder AC6: Delete All vs preference off ordering', () => 
     expect(writer.enabled).toBe(true)
   })
 
-  it('preference off → on while a write still hangs: the old write is no longer stall-watched (pre-existing gap, characterization)', async () => {
+  it('preference off → on while a write still hangs: the next record resumes the watch of the old write (US-010 T5, m4)', async () => {
     const logger = fakeLogger()
     const { io, writes } = controlledIo()
     const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, flushMs: 50 })
@@ -653,10 +664,12 @@ describe('QA US-010 recorder AC6: Delete All vs preference off ordering', () => 
     await off
     writer.push(rec(2))
     await vi.advanceTimersByTimeAsync(3 * STALL_AFTER_MS)
-    // No `stalled` although recording is on and nothing is written. Same symptom class as r1-m1,
-    // through the toggle instead of Delete All (outside AC6). Pinned as observed.
-    expect(lines(logger.lines)).toEqual([])
+    // Watched again: one stalled (threshold from the write's start), nothing more while it hangs.
+    expect(lines(logger.lines)).toEqual([`warn ${STALLED_MESSAGE}`])
     writes[0]!.resolve()
     await first
+    await vi.advanceTimersByTimeAsync(0)
+    expect(lines(logger.lines)).toEqual([`warn ${STALLED_MESSAGE}`, `info ${RESUMED_MESSAGE}`])
+    expect(writer.enabled).toBe(true)
   })
 })

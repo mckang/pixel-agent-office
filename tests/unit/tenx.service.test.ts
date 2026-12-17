@@ -680,7 +680,11 @@ describe('TenxBoardService on the real filesystem', () => {
       'good-project ok P2 design US-001',
       'linked-project unknown ? —'
     ])
-    expect(logger.lines).toEqual(['warn tenx board state symlink for project linked-project'])
+    expect(logger.lines).toEqual([
+      'warn tenx board state symlink for project linked-project',
+      // maintenance US-010 T4: the quit-time counts line (no path, no name).
+      'info tenx board stats {"timeouts":0,"rootTimeouts":0}'
+    ])
     expect(logger.lines.join('\n')).not.toContain(basename(root))
   })
 })
