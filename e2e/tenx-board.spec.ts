@@ -35,6 +35,7 @@ import {
   readToken,
   type LaunchedApp
 } from './helpers'
+import { screenLocked } from './inspected'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -164,7 +165,16 @@ test('AC2: an edit of state.json shows within 3 s', async () => {
 })
 
 test('AC3: hidden → edit → nothing pushed; on show the board is current at once', async () => {
+  // Real hide/show (like the sibling specs): cannot be observed while the macOS screen is locked.
+  test.skip(screenLocked(), 'macOS screen is locked: real hide/show cannot be observed')
   const app = launched!.app
+  // Own setup, so the test also passes run alone: the project's session and a P5 board (the
+  // same state AC2 leaves behind, so the full-file run is unchanged).
+  await send(hookEvent('SessionStart', { session_id: SESSION, cwd: projectDir }))
+  writeState({ ...STATE_P4, phase: '5', active_story: 'US-002' })
+  await expect
+    .poll(() => rows(window), { timeout: 5_000 })
+    .toEqual([row({ phaseLabel: 'P5 verify', story: 'US-002' })])
   // Main-side record of `pixel:state` pushes to the office window (the board rides on them).
   await app.evaluate(({ BrowserWindow }) => {
     const wc = BrowserWindow.getAllWindows()[0]!.webContents as unknown as {

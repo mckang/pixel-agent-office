@@ -22,7 +22,16 @@ out/
 dist/
 .eslintcache
 *.tsbuildinfo
-*.log*
+# log files and numeric rotations (main.log, main.log.1, main.log.10, npm-debug.log.123…); not
+# every name with ".log" in it — `*.log*` used to hide test files such as `x.logLines.test.ts`, and
+# `*.log.[0-9]*` would still hide `a.log.1.test.ts`, so the rotation suffix is digits only
+*.log
+*.log.[0-9]
+*.log.[0-9][0-9]
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
 .DS_Store
 
 # test output

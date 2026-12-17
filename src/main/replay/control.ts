@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import type { RecordingsDeleteResult } from '../../shared/types'
 import type { Logger } from '../logger'
 import { checkStoreDir, DAY_FILE_PATTERN } from './retention'
+import type { ResetOptions } from './writer'
 
 export const DELETED_MESSAGE = 'recordings deleted'
 export const DELETE_FAILED_MESSAGE = 'recordings not deleted'
@@ -74,7 +75,7 @@ export interface RecordingsControlOptions<C> {
   /** The store dir (`<userData>/recordings`). */
   dir: string
   /** `reset()` drops queued and in-flight records and closes the day file. */
-  recorder: { reset: () => Promise<void> }
+  recorder: { reset: (options?: ResetOptions) => Promise<void> }
   /**
    * Asks the user (main's native dialog; Cancel is the default). Resolves true only for an
    * explicit "Delete". `context` is what `deleteAll` was called with (the requesting window).
@@ -134,7 +135,10 @@ export function createRecordingsControl<C = unknown>(
     let result: RecordingsDeleteResult
     try {
       notify(before)
-      await options.recorder.reset()
+      // Recording may stay on: a write already hung stays stall-watched (maintenance US-010).
+      // With the preference off the toggle's reset already stopped the watch; keeping it re-arms
+      // nothing.
+      await options.recorder.reset({ keepStallWatch: true })
       const files = await deleteDayFiles(options.dir, options.uid)
       if (files.error) {
         result = { error: files.refused ? 'store-refused' : 'delete-failed' }

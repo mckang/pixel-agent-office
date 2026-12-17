@@ -74,8 +74,12 @@ const LOG_FILE_MODE = 0o600
 
 /** Meta keys whose values never reach the log file, whatever a caller passes. */
 const SECRET_KEY = /token|authori[sz]ation|secret|password|cookie|body|prompt|input/i
-/** The auth token's shape (64 hex); masked anywhere in a written line. */
-const TOKEN_LIKE = /[0-9a-f]{64}/gi
+/**
+ * The auth token's shape (64 hex); any hex run of 64 or more is masked whole, anywhere in a
+ * written line, also when glued to more hex or word chars (US-010, QA-F4). One greedy class run:
+ * linear time.
+ */
+const TOKEN_LIKE = /[0-9a-f]{64,}/gi
 const REDACTED = '[redacted]'
 
 /**

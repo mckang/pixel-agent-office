@@ -360,10 +360,13 @@ export function registerIpc({
   bus.on('event', (event) => gate.event(event))
   // The store already coalesces changes (one notification per STATE_PUSH_INTERVAL_MS, latest
   // state), so each notification is pushed as is. A page that loads later asks `getState`.
-  // Each push re-checks the real window state first (US-006: a hide or show main missed).
+  // Each push re-checks the real window state first (US-006: a hide or show main missed); a
+  // window that re-check un-gates got the current snapshot with its show, not twice (US-010).
   const pushState = (current: OfficeState): void => {
-    windows.reconcileAll('push')
-    gate.state(() => snapshotOf(current))
+    gate.state(
+      () => snapshotOf(current),
+      () => windows.reconcileAll('push')
+    )
   }
   state.subscribe(pushState)
   // A mute change (panel, tray, SessionEnd) is not a state change: push the flag at once.

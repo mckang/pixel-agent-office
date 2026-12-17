@@ -273,6 +273,8 @@ describe('AC5: one-shot shared by the listing and the replay read', () => {
 
 describe('re-verify r1 (m1/m2) edges', () => {
   it('m1: stall reported, reset, abandoned flush settles; records pushed meanwhile flush and a new stall gets its own pair', async () => {
+    // US-010 QA m4: the record pushed after the reset (recording on again) resumes the watch of
+    // the abandoned write, so its stall reported before the reset now gets its resumed.
     vi.useFakeTimers()
     const logger = spyLogger()
     const { io, writes } = controlledIo()
@@ -296,28 +298,35 @@ describe('re-verify r1 (m1/m2) edges', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(logger.calls).toEqual([
       ['warn', STALLED_MESSAGE, undefined],
+      ['info', RESUMED_MESSAGE, undefined],
       ['warn', STALLED_MESSAGE, undefined],
       ['info', RESUMED_MESSAGE, undefined]
     ])
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('m1 (characterization): while an abandoned flush hangs, no stall line is logged even with recording on', async () => {
-    // Delete All calls reset() with recording on. The abandoned write blocks new flushes, and is
-    // no longer stall-watched: a hung disk here shows only as overflow/stats. Documented trade-off.
+  it('m1 (US-010 r1-m1): an abandoned flush hung across a Delete All reset is still stall-watched', async () => {
+    // Delete All calls reset({ keepStallWatch: true }) with recording on. The abandoned write
+    // blocks new flushes, so it stays watched: one stalled, and resumed once it settles.
     vi.useFakeTimers()
     const logger = spyLogger()
-    const { io } = controlledIo()
+    const { io, writes } = controlledIo()
     const writer = createRecordingWriter({ dir, logger, io, dayOf: () => DAY, flushMs: 50 })
     writer.push(rec(1))
-    void writer.flush()
+    const first = writer.flush()
     await vi.advanceTimersByTimeAsync(10)
-    const reset = writer.reset(100)
+    const reset = writer.reset(100, { keepStallWatch: true })
     await vi.advanceTimersByTimeAsync(100)
     await reset
     writer.push(rec(2))
     await vi.advanceTimersByTimeAsync(3 * STALL_AFTER_MS)
-    expect(logger.calls).toEqual([])
+    expect(logger.calls).toEqual([['warn', STALLED_MESSAGE, undefined]])
+    writes[0]!.resolve()
+    await first
+    expect(logger.calls).toEqual([
+      ['warn', STALLED_MESSAGE, undefined],
+      ['info', RESUMED_MESSAGE, undefined]
+    ])
   })
 
   it('m2: disable() after close() runs onDisable but logs nothing after the stats', async () => {
