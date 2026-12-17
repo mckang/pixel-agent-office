@@ -35,6 +35,7 @@ import {
   readToken,
   type LaunchedApp
 } from './helpers'
+import { screenLocked } from './inspected'
 
 test.describe.configure({ mode: 'serial' })
 
@@ -164,6 +165,8 @@ test('AC2: an edit of state.json shows within 3 s', async () => {
 })
 
 test('AC3: hidden → edit → nothing pushed; on show the board is current at once', async () => {
+  // Real hide/show (like the sibling specs): cannot be observed while the macOS screen is locked.
+  test.skip(screenLocked(), 'macOS screen is locked: real hide/show cannot be observed')
   const app = launched!.app
   // Own setup, so the test also passes run alone: the project's session and a P5 board (the
   // same state AC2 leaves behind, so the full-file run is unchanged).

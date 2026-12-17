@@ -293,4 +293,40 @@ describe('US-010 T4: stats line at stop', () => {
     ])
     expect(lines(h, FS_BUDGET_MESSAGE)).toEqual([])
   })
+
+  // US-010 T6 / QA-US010-r1-m1: bounds of calls started before stop() fire in the quit window.
+  it('a check and a walk still under their bound at stop log nothing after the stats line', async () => {
+    const h = harness([H1, H2, B])
+    h.hangStat.set(H1, never())
+    h.hangFind.set(H2, never())
+    let changes = 0
+    h.service.onChange(() => changes++)
+    h.service.setVisible(true)
+    await vi.advanceTimersByTimeAsync(TENX_CHECK_TIMEOUT_MS / 2)
+    const changesAtStop = changes
+    h.service.stop()
+    const at = h.logger.lines.length
+    expect(h.logger.lines[at - 1]).toBe(`info ${STATS_MESSAGE} {"timeouts":0,"rootTimeouts":0}`)
+    // Both bounds fire now: no stat-timeout, no root-timeout, no budget line, no publish.
+    await vi.advanceTimersByTimeAsync(TENX_CHECK_TIMEOUT_MS * 3)
+    expect(h.logger.lines.slice(at)).toEqual([])
+    expect(changes).toBe(changesAtStop)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('a bound that fired before stop is counted; one firing after stop is not logged', async () => {
+    const h = harness([H1, H2])
+    h.hangStat.set(H1, never())
+    h.service.setVisible(true)
+    await vi.advanceTimersByTimeAsync(TENX_CHECK_TIMEOUT_MS)
+    // H2's cwd arrives later and its walk hangs; stop while that walk is under its bound.
+    h.hangFind.set(H2, never())
+    await vi.advanceTimersByTimeAsync(TENX_POLL_MS * 2)
+    expect(lines(h, 'stat-timeout')).toHaveLength(1)
+    h.service.stop()
+    const at = h.logger.lines.length
+    expect(h.logger.lines[at - 1]).toBe(`info ${STATS_MESSAGE} {"timeouts":1,"rootTimeouts":0}`)
+    await vi.advanceTimersByTimeAsync(TENX_CHECK_TIMEOUT_MS * 3)
+    expect(h.logger.lines.slice(at)).toEqual([])
+  })
 })

@@ -288,7 +288,8 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     const found = await withTimeout(walk, checkTimeoutMs)
     if (found !== TIMED_OUT) return found
     // Settled between the timer firing and here: not overdue, but its result is not used either.
-    if (!walking.has(cwd)) return undefined
+    // After stop (quit window) the bound is ignored: nothing may be logged after the stats line.
+    if (!walking.has(cwd) || stopped) return undefined
     rootTimeouts++
     addOverdue(key)
     if (!rootTimeoutLogged) {
@@ -535,8 +536,9 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       }
     })()
     const bounded = withTimeout(work, checkTimeoutMs).then((result) => {
-      // Settled between the timer firing and here: the result already landed.
-      if (result !== TIMED_OUT || !checking.has(root)) return
+      // Settled between the timer firing and here: the result already landed. After stop (quit
+      // window) the bound is ignored: nothing may be logged after the stats line.
+      if (result !== TIMED_OUT || !checking.has(root) || stopped) return
       addOverdue(key)
       timedOut(entry)
       if (suspect) publishLate()
@@ -610,17 +612,19 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
         // entries not looked at yet, so this ends after at most TENX_PROJECTS_MAX rounds.
         const looked = new Set<Entry>()
         let due = dueEntries(recheckAbsent)
-        while (due.length > 0 && visible) {
+        while (due.length > 0 && visible && !stopped) {
           for (const entry of due) looked.add(entry)
           await Promise.all(due.map(checkSafely))
           due = dueEntries(false).filter(
             (entry) => entry.presence === 'unchecked' && !looked.has(entry)
           )
         }
+        // Stopped while the checks were in flight (quit window): no walk, no publish.
+        if (stopped) return
         // The project set may have changed while the stats were in flight.
         await syncProjects(false)
       }
-      publish()
+      if (!stopped) publish()
     } catch (error) {
       disable(error)
     }
