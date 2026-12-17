@@ -19,8 +19,8 @@ export const ERR_ABORTED = -3
 
 /** Input read before sanitizing; bounds the work on a huge message. */
 const MESSAGE_SCAN = 1000
-/** The auth token's shape (64 hex), masked as in the file logger. */
-const TOKEN_LIKE = /[0-9a-f]{64}/gi
+/** The auth token's shape: any hex run of 64 or more is masked whole, as in the file logger. */
+const TOKEN_LIKE = /[0-9a-f]{64,}/gi
 /** A hex run at the end of a cut scan window: maybe the head of a token cut in two. */
 const TRAILING_HEX = /[0-9a-f]+$/i
 /** Line breaks: only the text before the first one is kept. */
@@ -31,7 +31,7 @@ const MAX_URL_PATH = 200
 /**
  * Display-safe first line of a renderer console message: later lines (Chromium appends an
  * Error's stack there) are dropped; controls, bidi and zero-width chars are removed; whitespace
- * collapses; 64-hex runs are masked before the cut to `RENDERER_MESSAGE_MAX`.
+ * collapses; hex runs of 64+ are masked before the cut to `RENDERER_MESSAGE_MAX`.
  *
  * Only the first `MESSAGE_SCAN` chars are read (bounded work). When that window cuts the first
  * line, the hex run it ends in may be the head of a token whose tail lies past the cut (padding

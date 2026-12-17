@@ -29,8 +29,13 @@ export interface PushGate<S, E> {
   add: (target: PushTarget<S, E>, visible: boolean) => PushTargetHandle
   /** Buffers the event and sends it to each loaded, visible target. */
   event: (event: E) => void
-  /** Sends a state push to each visible target; `snapshot` is built at most once per call. */
-  state: (snapshot: () => S) => void
+  /**
+   * Sends a state push to each visible target; `snapshot` is built at most once per call.
+   * `recheck` (optional) runs first and may feed real window states in; a target it un-gates
+   * already got the current snapshot from that show, so it is not sent the same push again
+   * (maintenance US-010 / US-006 m1: one snapshot per push).
+   */
+  state: (snapshot: () => S, recheck?: () => void) => void
   /** Number of targets currently tracked (tests / leak checks). */
   size: () => number
 }
@@ -68,6 +73,8 @@ export function createPushGate<S, E>({
   const entries = new Set<Entry<S, E>>()
   let lastSeq = 0
   let anyVisible = false
+  /** While a `state` call's recheck runs: targets that recheck un-gated (sent their snapshot). */
+  let shownDuringRecheck: Set<Entry<S, E>> | undefined
 
   /** Reports a flip of "any tracked target visible". */
   function visibilityChanged(): void {
@@ -98,6 +105,7 @@ export function createPushGate<S, E>({
           entry.visible = next
           if (next && entry.target.trusted()) {
             entry.target.sendState(snapshot())
+            shownDuringRecheck?.add(entry)
             if (entry.ready) replay(entry)
           }
           visibilityChanged()
@@ -129,11 +137,21 @@ export function createPushGate<S, E>({
       }
     },
 
-    state(build) {
+    state(build, recheck) {
+      const shown = new Set<Entry<S, E>>()
+      if (recheck) {
+        const outer = shownDuringRecheck
+        shownDuringRecheck = shown
+        try {
+          recheck()
+        } finally {
+          shownDuringRecheck = outer
+        }
+      }
       let built: S | undefined
       let has = false
       for (const entry of entries) {
-        if (!entry.visible || !entry.target.trusted()) continue
+        if (!entry.visible || shown.has(entry) || !entry.target.trusted()) continue
         if (!has) {
           built = build()
           has = true

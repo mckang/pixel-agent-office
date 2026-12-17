@@ -37,8 +37,17 @@ const IDLE_CPU_BUDGET_PCT = 2
  * dev machine depending on load (per-frame Chromium cost, not scene size: 21 idle characters
  * without a wait cost the same), so a hard 2 % gate flakes; the structural budget (≤ 4 draws/s,
  * design §6) is asserted exactly instead.
+ * Maintenance US-009 re-baseline (2.5 % → 3.5 %): with no code change the same scene (test alone,
+ * 4 draws/s in every run) is bimodal per run — focused medians cluster at 0.8–1.8 % or at
+ * 2.4–2.8 % (QA 2026-12-17, 13 runs: median 1.6 %, 3 runs at 2.6 %, independent of load
+ * average; 6 more runs: 2.6 / 2.8 / 2.4 / 2.6 / 2.8 / 2.6 %), and US-006 QA measured 2.6 /
+ * 3.4 % on a clean HEAD build. All windows of a run sit in the same mode (e.g. 2.8 / 2.6 / 2.6),
+ * so a lower quantile over more windows would not remove it. 3.5 % clears the worst
+ * observed value and stays under the office-life idle budget of 4 %. The precise regression guard
+ * is the structural check below (≤ 4.3 draws/s, ≤ 9 ticks/s, asserted exactly): a renderer that
+ * stops sleeping between frames breaks those long before CPU reaches the ceiling.
  */
-const IDLE_CPU_CEILING_PCT = 2.5
+const IDLE_CPU_CEILING_PCT = 3.5
 
 let launched: LaunchedApp | undefined
 let token = ''

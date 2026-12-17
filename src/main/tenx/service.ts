@@ -10,9 +10,13 @@
 // is checked again before every lstat / read, so a check in flight when the last window hides
 // starts no further file access (integration QA F1); becoming visible refreshes at once. At most
 // TENX_PROJECTS_MAX projects are published (first-seen order), the rest only as a count
-// (`more`, security TX-EPIC-L1). Failures make a project `unknown` (one warn line per kind
+// (`more`, security TX-EPIC-L1); projects beyond that cap are not lstat'ed / read at all until
+// they move into it (TX-EPIC-I3). Failures make a project `unknown` (one warn line per kind
 // per project, reset on recovery); an unexpected error disables the board for the run with one
-// log line. Logs and the model carry the project basename only, never a path. Electron-free.
+// log line. A check (or root walk) that does not settle within TENX_CHECK_TIMEOUT_MS no longer
+// holds up the others (TX-SRE-2): the project turns `unknown` and no new fs call is started for
+// it until the hung one settles (a pending libuv call cannot be cancelled). Logs and the model
+// carry the project basename only, never a path. Electron-free.
 import { homedir } from 'node:os'
 import { basename } from 'node:path'
 import type { TenxBoard, TenxProject } from '../../shared/types'
@@ -42,6 +46,21 @@ export const TENX_POLL_MS = 1_500
 export const TENX_PROJECTS_MAX = 16
 
 export const DISABLED_MESSAGE = 'tenx board disabled after error'
+
+/**
+ * Bound on one project's check (≤ 4 lstat/read calls) and on one cwd's root walk (TX-SRE-2).
+ * Local calls take well under a millisecond; 10 s leaves room for a spun-down external disk
+ * waking up or a saturated libuv pool, so it fires only for a volume that is really stuck (a
+ * dead network mount blocks for minutes). It delays at most one run: afterwards the hung
+ * project is skipped until its call settles, so the others keep the 1.5 s schedule.
+ */
+export const TENX_CHECK_TIMEOUT_MS = 10_000
+
+/** Log kind of a check that timed out (`tenx board stat-timeout for project <basename>`). */
+export const STAT_TIMEOUT_KIND = 'stat-timeout'
+
+/** Fixed text (no path, no name) for a root walk that timed out; once per run. */
+export const ROOT_TIMEOUT_MESSAGE = 'tenx board root-timeout'
 
 /** File access used by the service (injectable for tests). */
 export interface TenxFs {
@@ -86,6 +105,8 @@ export interface TenxBoardServiceOptions {
   fs?: TenxFs
   timers?: TenxTimers
   pollMs?: number
+  /** Per-project check / root walk bound (tests); default TENX_CHECK_TIMEOUT_MS. */
+  checkTimeoutMs?: number
 }
 
 export interface TenxBoardService {
@@ -129,7 +150,6 @@ interface Entry {
   stories?: TenxProject['stories']
   /** `status-*` kinds already logged (cleared when a status.md read succeeds). */
   statusLogged: Set<string>
-  inFlight: boolean
 }
 
 const errorText = (error: unknown): string =>
@@ -140,6 +160,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
   const fs = options.fs ?? defaultTenxFs
   const timers = options.timers ?? defaultTimers
   const pollMs = options.pollMs ?? TENX_POLL_MS
+  const checkTimeoutMs = options.checkTimeoutMs ?? TENX_CHECK_TIMEOUT_MS
   const listeners = new Set<() => void>()
   const pollListeners = new Set<() => void>()
   /** By root: projects that stay keep their place, new ones are appended (first-seen order). */
@@ -156,6 +177,27 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
   let running: Promise<void> | undefined
   let queued: Promise<void> | undefined
   let queuedRecheck = false
+  /**
+   * Roots with a check still running, by root rather than by entry: a project that leaves and
+   * comes back while its hung call is pending gets no second one (TX-SRE-2).
+   */
+  const checking = new Set<string>()
+  /** Cwds whose root walk is still running (a timed-out walk is not started again meanwhile). */
+  const walking = new Set<string>()
+  /** Roots whose `stat-timeout` was logged: once per project per run, not reset on recovery. */
+  const timeoutLogged = new Set<string>()
+  let rootTimeoutLogged = false
+
+  const TIMED_OUT: unique symbol = Symbol('timed-out')
+  /** `work` (which never rejects) or TIMED_OUT after `ms`; the timer is cleared when it settles. */
+  const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> =>
+    new Promise((resolve) => {
+      const handle = timers.setTimeout(() => resolve(TIMED_OUT), ms)
+      void work.then((value) => {
+        timers.clearTimeout(handle)
+        resolve(value)
+      })
+    })
 
   const notify = (): void => {
     for (const listener of [...listeners]) {
@@ -185,13 +227,31 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     logger.warn(`tenx board ${kind} for project ${entry.project}`)
   }
 
-  async function resolveSafely(cwd: string): Promise<string | null> {
-    try {
-      return (await fs.findRoot(cwd)) ?? null
-    } catch (error) {
-      logger.debug('tenx board root lookup failed', { message: errorText(error) })
-      return null
+  /**
+   * The root of `cwd` (null: none), or undefined when the walk did not settle in time or an
+   * earlier walk of the same cwd is still pending: nothing is cached, so the next sync looks again
+   * once that walk has settled.
+   */
+  async function resolveSafely(cwd: string): Promise<string | null | undefined> {
+    if (walking.has(cwd)) return undefined
+    walking.add(cwd)
+    const walk = (async (): Promise<string | null> => {
+      try {
+        return (await fs.findRoot(cwd)) ?? null
+      } catch (error) {
+        logger.debug('tenx board root lookup failed', { message: errorText(error) })
+        return null
+      } finally {
+        walking.delete(cwd)
+      }
+    })()
+    const found = await withTimeout(walk, checkTimeoutMs)
+    if (found !== TIMED_OUT) return found
+    if (!rootTimeoutLogged) {
+      rootTimeoutLogged = true
+      logger.warn(ROOT_TIMEOUT_MESSAGE)
     }
+    return undefined
   }
 
   /**
@@ -204,7 +264,10 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     for (const cwd of [...roots.keys()]) if (reresolve || !live.has(cwd)) roots.delete(cwd)
     const todo = [...live].filter((cwd) => !roots.has(cwd))
     const found = await Promise.all(todo.map(resolveSafely))
-    todo.forEach((cwd, i) => roots.set(cwd, found[i]!))
+    todo.forEach((cwd, i) => {
+      const root = found[i]
+      if (root !== undefined) roots.set(cwd, root)
+    })
     const liveRoots = new Set<string>()
     for (const ref of refs) {
       const root = roots.get(ref.cwd)
@@ -220,8 +283,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
         project: sanitizeDisplay(basename(root), TENX_LIMITS.project) || NONE,
         presence: 'unchecked',
         logged: new Set(),
-        statusLogged: new Set(),
-        inFlight: false
+        statusLogged: new Set()
       })
     }
     entries = next
@@ -352,28 +414,51 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     else delete model.stories
   }
 
+  /** A check that did not settle in time: the row turns `unknown`, logged once per run. */
+  const timedOut = (entry: Entry): void => {
+    entry.presence = 'tenx'
+    entry.model = unknownModel(entry)
+    entry.signature = undefined
+    if (timeoutLogged.has(entry.root)) return
+    timeoutLogged.add(entry.root)
+    logger.warn(`tenx board ${STAT_TIMEOUT_KIND} for project ${entry.project}`)
+  }
+
   async function checkSafely(entry: Entry): Promise<void> {
-    if (entry.inFlight) return
-    entry.inFlight = true
-    try {
-      await check(entry)
-    } catch (error) {
-      // fs helpers never throw; anything here is unexpected but stays this project's problem.
-      entry.signature = undefined
-      fail(entry, 'error')
-      logger.debug('tenx board check failed', { message: errorText(error) })
-    } finally {
-      entry.inFlight = false
+    if (checking.has(entry.root)) {
+      // Still hung from an earlier run: no second fs call. A new entry for that root shows as
+      // failed instead of staying blank.
+      if (!entry.model) timedOut(entry)
+      return
     }
+    checking.add(entry.root)
+    const work = (async (): Promise<void> => {
+      try {
+        await check(entry)
+      } catch (error) {
+        // fs helpers never throw; anything here is unexpected but stays this project's problem.
+        entry.signature = undefined
+        fail(entry, 'error')
+        logger.debug('tenx board check failed', { message: errorText(error) })
+      } finally {
+        checking.delete(entry.root)
+      }
+    })()
+    // A late result still lands on the entry (no other check of it runs meanwhile) and is
+    // published by the next run.
+    if ((await withTimeout(work, checkTimeoutMs)) === TIMED_OUT) timedOut(entry)
   }
 
   const buildBoard = (): TenxBoard | undefined => {
     const projects: TenxProject[] = []
     let more = 0
     for (const entry of entries.values()) {
-      if (!entry.model) continue
-      if (projects.length < TENX_PROJECTS_MAX) projects.push(entry.model)
-      else more++
+      if (projects.length < TENX_PROJECTS_MAX) {
+        if (entry.model) projects.push(entry.model)
+        continue
+      }
+      // Beyond the cap a root that was never looked at still counts: its walk found a `.10x`.
+      if (entry.model || entry.presence === 'unchecked') more++
     }
     if (projects.length === 0) return undefined
     return more > 0 ? { projects, more } : { projects }
@@ -397,6 +482,27 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
     publish()
   }
 
+  /**
+   * The entries to look at this run, in first-seen order, up to the cap (TX-EPIC-I3): each one
+   * that may be published takes a slot; once TENX_PROJECTS_MAX are taken the rest is not
+   * lstat'ed or read. A project moving into the cap (an earlier one left or lost its `.10x`) is
+   * checked on the next run. Absent projects take no slot; they are looked at again on show only.
+   */
+  const dueEntries = (recheckAbsent: boolean): Entry[] => {
+    const due: Entry[] = []
+    let slots = 0
+    for (const entry of entries.values()) {
+      if (slots >= TENX_PROJECTS_MAX) break
+      if (entry.presence === 'absent') {
+        if (recheckAbsent) due.push(entry)
+        continue
+      }
+      due.push(entry)
+      slots++
+    }
+    return due
+  }
+
   async function runOnce(recheckAbsent: boolean): Promise<void> {
     try {
       // On show every live cwd's root is looked up again (a `.10x` created or removed meanwhile).
@@ -404,10 +510,7 @@ export function createTenxBoardService(options: TenxBoardServiceOptions): TenxBo
       // Hidden: list changes only (a project that left disappears; a new cwd's root is looked
       // up once); `.10x` / `state.json` are never stat'ed or read.
       if (visible) {
-        const due = [...entries.values()].filter(
-          (entry) => entry.presence !== 'absent' || recheckAbsent
-        )
-        await Promise.all(due.map(checkSafely))
+        await Promise.all(dueEntries(recheckAbsent).map(checkSafely))
         // The project set may have changed while the stats were in flight.
         await syncProjects(false)
       }

@@ -338,16 +338,21 @@ test('US-001 carry-over: the README curl example works as written (port/token pa
     readme
   )
   expect(block, 'README curl example').not.toBeNull()
+  // README documents the installed (release) app's token path; the test app's userData is a temp
+  // dir, so swap exactly that path. If README drifts (path, header), the curl below fails.
+  const releaseTokenPath = '$HOME/Library/Application Support/Pixel Office/token'
+  expect(block![1], 'README curl reads the release token path').toContain(`"${releaseTokenPath}"`)
   const command = block![1]!
     .replace('127.0.0.1:47821', `127.0.0.1:${port}`)
-    .replace('$HOME/Library/Application Support/Pixel Office (dev)', userDataDir)
+    .replace(releaseTokenPath, join(userDataDir, 'token'))
   expect(command).not.toContain('Library/Application Support')
   const output = await new Promise<string>((resolve, reject) =>
     execFile('sh', ['-c', command], (error, stdout) => (error ? reject(error) : resolve(stdout)))
   )
   expect(output.trim()).toBe('{"accepted":true}')
+  // The row shows the README body's event (hook_event_name SessionStart, cwd /tmp/demo).
   const top = rows(window).first()
-  await expect(top.locator('.debug-log-name')).toHaveText('Demo')
+  await expect(top.locator('.debug-log-name')).toHaveText('SessionStart')
   await expect(top.locator('.debug-log-project')).toHaveText('demo')
 
   // README note: Node's built-in fetch sends Sec-Fetch-Mode and gets 403 on TCP.

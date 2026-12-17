@@ -66,8 +66,9 @@ describe('QA-F1 re-verify: no partial token across the 1000-char scan cut', () =
   })
 
   // QA-F4 (MINOR, pre-existing, same regex as src/main/logger.ts): a hex prefix glued to a token
-  // shifts the 64-hex window, so the token's last k chars stay visible.
-  it.fails('QA-F4: a token preceded by hex characters is not partially leaked', () => {
+  // shifted the 64-hex window, so the token's last k chars stayed visible. Fixed in US-010 (the
+  // whole run of 64+ hex is masked).
+  it('QA-F4: a token preceded by hex characters is not partially leaked', () => {
     const out = sanitizeRendererMessage('id=' + 'abcdef0123456789abcdef01' + HEX64)
     expect(longestHexRun(out)).toBeLessThan(16)
   })

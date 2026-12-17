@@ -190,6 +190,16 @@ export interface WriterStats {
   capped: number
 }
 
+/** How `reset()` treats the flush it abandons (maintenance US-010). */
+export interface ResetOptions {
+  /**
+   * Keep watching the abandoned flush for a stall: Delete All while recording stays on. A write
+   * already hung still logs `recording write stalled` once, and `resumed` when it settles. Default
+   * (preference turned off): the watch stops, no `stalled` and no `resumed` for it.
+   */
+  keepStallWatch?: boolean
+}
+
 export interface RecordingWriter {
   /** Queues a record; never blocks, never throws. Ignored after `close()`. */
   push(record: ReplayRecord): void
@@ -206,10 +216,11 @@ export interface RecordingWriter {
    * Drops everything not yet written, at once: stops the timer, empties the queue, makes an
    * in-flight batch stop before its next write (its errors no longer turn recording off), waits
    * for it (bounded) and closes the open day file. Clears the daily-cap pause (the files may be
-   * about to go, replay US-005). Stops watching the abandoned flush for a stall. A writer
-   * turned off by an error stays off. Never rejects.
+   * about to go, replay US-005). Stops watching the abandoned flush for a stall unless
+   * `keepStallWatch` (Delete All while on, US-010). A writer turned off by an error stays off.
+   * Never rejects.
    */
-  reset(timeoutMs?: number): Promise<void>
+  reset(timeoutMs?: number, options?: ResetOptions): Promise<void>
   readonly enabled: boolean
   /** The day whose file is open, if any. */
   readonly currentDay: string | undefined
@@ -485,7 +496,7 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
         finished = true
       }
     },
-    async reset(timeoutMs = 1000) {
+    async reset(timeoutMs = 1000, resetOptions: ResetOptions = {}) {
       // Synchronous part first: nothing queued now is ever written, whatever happens next.
       generation++
       queue = []
@@ -493,10 +504,14 @@ export function createRecordingWriter(options: WriterOptions): RecordingWriter {
       pausedDay = undefined
       // The store dir is checked again before the next write.
       dirReady = false
-      // The abandoned flush is no longer watched (US-008 QA m1): no `stalled` after the
-      // preference was turned off, and no `resumed` for a stall already reported (as disable()).
-      clearStallTimer()
-      stalled = false
+      // Preference turned off: the abandoned flush is no longer watched (US-008 QA m1): no
+      // `stalled` after the toggle, no `resumed` for a stall already reported (as disable()).
+      // Delete All while on keeps the watch (US-010): that write still blocks new flushes, so a
+      // hung disk must still show as `stalled` (and `resumed` when it settles).
+      if (!resetOptions.keepStallWatch) {
+        clearStallTimer()
+        stalled = false
+      }
       const done = (async () => {
         if (flushing) await flushing
         await closeCurrent()
@@ -568,9 +583,10 @@ export interface Recorder {
   stop(): Promise<void>
   /**
    * Drops everything queued or in flight and closes the day file (`writer.reset()`): recording
-   * turned off, or all recordings about to be deleted (replay US-005). Never rejects.
+   * turned off, or all recordings about to be deleted (replay US-005; pass `keepStallWatch`
+   * there, US-010). Never rejects.
    */
-  reset(): Promise<void>
+  reset(options?: ResetOptions): Promise<void>
   /** The writer is paused at the daily cap for today (on the recorder's clock). */
   pausedToday(): boolean
   readonly writer: RecordingWriter
@@ -663,7 +679,7 @@ export function createRecorder(options: RecorderOptions): Recorder {
       stopRetention()
       await writer.close()
     },
-    reset: () => writer.reset(),
+    reset: (resetOptions) => writer.reset(undefined, resetOptions),
     // The pause is per local day: once the day changes this is false even before reset().
     pausedToday: () => writer.pausedDay !== undefined && writer.pausedDay === localDay(now()),
     writer

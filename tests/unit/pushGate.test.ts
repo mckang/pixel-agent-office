@@ -265,4 +265,108 @@ describe('push gate', () => {
     expect(t.sent).toEqual([])
     expect(snapshots()).toBe(0)
   })
+  describe('state push with a recheck (US-010 / US-006 m1)', () => {
+    it('a target the recheck un-gates gets exactly one snapshot for that push', () => {
+      const { gate, target, setState } = setup()
+      setState(7)
+      const t = target()
+      const handle = gate.add(t, false)
+      handle.loaded()
+      gate.event('a')
+      gate.state(
+        () => 7,
+        () => handle.setVisible(true)
+      )
+      expect(t.sent).toEqual([
+        { kind: 'state', value: 7 },
+        { kind: 'event', value: 'a' }
+      ])
+      // The next push reaches it as usual.
+      gate.state(() => 8)
+      expect(t.sent.filter((x) => x.kind === 'state')).toHaveLength(2)
+    })
+
+    it('other visible targets still get the push; a target hidden by the recheck gets nothing', () => {
+      const { gate, target } = setup()
+      const shown = target()
+      const unGated = target()
+      const hiding = target()
+      gate.add(shown, true).loaded()
+      const unGatedHandle = gate.add(unGated, false)
+      unGatedHandle.loaded()
+      const hidingHandle = gate.add(hiding, true)
+      hidingHandle.loaded()
+      let built = 0
+      gate.state(
+        () => {
+          built++
+          return 5
+        },
+        () => {
+          unGatedHandle.setVisible(true)
+          hidingHandle.setVisible(false)
+        }
+      )
+      expect(built).toBe(1)
+      expect(shown.sent).toEqual([{ kind: 'state', value: 5 }])
+      expect(unGated.sent).toEqual([{ kind: 'state', value: 0 }])
+      expect(hiding.sent).toEqual([])
+    })
+
+    it('an un-gate outside a push (show event) does not suppress the next push', () => {
+      const { gate, target } = setup()
+      const t = target()
+      const handle = gate.add(t, false)
+      handle.loaded()
+      handle.setVisible(true)
+      gate.state(
+        () => 2,
+        () => handle.setVisible(true) // already visible: a no-op
+      )
+      expect(t.sent).toEqual([
+        { kind: 'state', value: 0 },
+        { kind: 'state', value: 2 }
+      ])
+    })
+
+    it('a push nested inside the recheck tracks its own un-gates', () => {
+      const { gate, target } = setup()
+      const t = target()
+      const handle = gate.add(t, false)
+      handle.loaded()
+      gate.state(
+        () => 1,
+        () => {
+          handle.setVisible(true)
+          gate.state(() => 9) // e.g. a listener that pushes while visibility flips
+        }
+      )
+      // Show snapshot + the nested push; the outer push skips the target it just un-gated.
+      expect(t.sent).toEqual([
+        { kind: 'state', value: 0 },
+        { kind: 'state', value: 9 }
+      ])
+    })
+
+    it('a throwing recheck propagates and leaves no un-gate tracking behind', () => {
+      const { gate, target } = setup()
+      const t = target()
+      const handle = gate.add(t, false)
+      handle.loaded()
+      expect(() =>
+        gate.state(
+          () => 1,
+          () => {
+            throw new Error('boom')
+          }
+        )
+      ).toThrow('boom')
+      handle.setVisible(true)
+      gate.state(() => 3)
+      expect(t.sent).toEqual([
+        { kind: 'state', value: 0 },
+        { kind: 'state', value: 3 }
+      ])
+    })
+  })
 })

@@ -262,17 +262,34 @@ describe('US-006 QA: registerIpc reconcile edges', () => {
     expect(t.mismatches()).toEqual([])
   })
 
-  it('a push that finds the window visible again un-gates it (state reaches it, bounded to 2 sends)', () => {
+  it('a push that finds the window visible again un-gates it (state reaches it, exactly 1 send)', () => {
     const t = setup()
     const win = t.create()
     win.visible = false
     win.emit('hide')
     win.visible = true // shown with no show / restore / focus reaching main
     t.pushState()
-    // Un-gate snapshot + the push itself: at most two identical state sends, never a loop.
-    expect(t.states(win)).toBeGreaterThanOrEqual(1)
-    expect(t.states(win)).toBeLessThanOrEqual(2)
+    // US-010 (m1): the un-gate snapshot is that push's state; the push itself is not sent again.
+    expect(t.states(win)).toBe(1)
     expect(t.tenxVisible).toEqual([true, false, true])
+  })
+
+  it('US-010 m1: the single send carries the pushed state; another visible window gets the push once', () => {
+    const t = setup()
+    const hidden = t.create()
+    const shown = t.create()
+    hidden.visible = false
+    hidden.emit('hide')
+    hidden.visible = true
+    t.pushState()
+    expect(t.states(hidden)).toBe(1)
+    expect(t.states(shown)).toBe(1)
+    const last = (w: Win): unknown =>
+      w.webContents.sent.filter((s) => s.channel === IPC_CHANNELS.state).at(-1)?.payload
+    expect((last(hidden) as OfficeState).updatedAt).toBe((last(shown) as OfficeState).updatedAt)
+    t.pushState()
+    expect(t.states(hidden)).toBe(2)
+    expect(t.states(shown)).toBe(2)
   })
 
   it('a minimised window with isVisible() true is never un-gated by getState, push, poll or select', async () => {
