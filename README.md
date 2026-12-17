@@ -15,21 +15,23 @@ subagent a character; they type, read, walk to the server rack and raise a hand 
 waits for your approval. A menu bar icon and optional notifications tell you when something is
 waiting, so you can glance instead of switching between terminals.
 
-![Pixel Office in demo mode: six project desks, characters with tool bubbles, one approval waiting](docs/screenshot.png)
+![Pixel Office in demo mode: six project desks in evening light, characters with tool bubbles, one approval waiting](docs/screenshot.png)
 
-_Demo mode with made-up projects. The orange `? approve Bash` bubble and the `1 waiting` chip
-mark a session that waits for a tool approval._
+_Demo mode with made-up projects, in evening light. The orange `? approve Bash` bubble, the
+tinted `ml-pipeline` desk and the `1 waiting` chip mark a session that waits for a tool approval._
 
 Events come from Claude Code [hooks](https://code.claude.com/docs/en/hooks) that you install from
 inside the app. Everything stays on your machine.
 
 ## Status and requirements
 
-- Version 0.4.x, a personal project shared as-is. There are no prebuilt or signed downloads; you
+- Version 0.8.x, a personal project shared as-is. There are no prebuilt or signed downloads; you
   build it from source.
 - macOS. Tested on Apple Silicon (arm64); Intel is untested.
 - Node.js ≥ 22.12 and npm.
 - Claude Code with hook support.
+- Optional, for the Command Center only: the `claude` CLI 2.1.302 or newer, found on your login
+  shell's `PATH` or in `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
 
 ## Build and run from source
 
@@ -63,9 +65,12 @@ yourself.
 | Claude Code hooks (only when you confirm) | `~/.claude/settings.json` | See below |
 | Backups of that file | `~/.claude/settings.json.pixel-office-backup-<time>` | Owner-only (0600), newest 3 kept |
 | Data folder (userData) | `~/Library/Application Support/Pixel Office/` | `token`, `pixel.sock`, `preferences.json`, Electron's own cache files |
+| Session recordings | `<userData>/recordings/` | One file per day (0600, folder 0700), kept 7 days, 64 MB total; switch off with Record Sessions |
 | Log | `~/Library/Logs/Pixel Office/main.log` | Rotated at 1 MB, 2 files kept, 0600 |
 | Local event server | `127.0.0.1:47821` (TCP) and `<userData>/pixel.sock` | Only while the app runs |
 | macOS notifications | System Settings → Notifications | macOS asks for permission on first use |
+| 10x project files | `<project>/.10x/state.json`, `status.md` | Read only, never written; only for projects with a live session |
+| `claude -p` processes | the project folder you pick | Only when you press Run in the Command Center; stopped on Stop and on quit |
 
 Development runs (`npm run dev`) use `~/Library/Application Support/Pixel Office (dev)/` and write
 their log to `<userData>/logs/main.log`.
@@ -116,8 +121,19 @@ the `settings.json.pixel-office-backup-*` files.
   folder of the working directory), event kind, agent type, tool name and a short display target:
   a file's base name, a command's first word (or `(command)` when it could hold a secret), a URL's
   host. Prompts, tool inputs and outputs, transcript paths and search queries are dropped on
-  arrival. Nothing is written to disk except preferences and the operational log, which does not
-  contain event contents.
+  arrival. The operational log does not contain event contents.
+- **What is recorded.** With Record Sessions on (the default), each accepted event is also written
+  to the recordings folder for replay, with an even smaller allowlist: time, event kind, session
+  and agent ids, agent type, project name, tool name and notification type. Targets, commands,
+  prompts, paths and Command Center task text are never recorded. Turn recording off or delete
+  every recording from the View menu or the menu bar.
+- **10x board.** The app keeps each session's working directory in the main process only, to read
+  that project's `.10x/` files. The window sees only the project name.
+- **Command Center.** A task runs as your own `claude -p` in the folder you choose, with your
+  Claude Code settings. The app never passes a skip-permissions or allow-all flag. A tool call
+  that needs approval waits for Allow or Deny in the app and is denied after 5 minutes, when you
+  stop the run, or when the app quits. The first run in a folder asks you to trust it, and only
+  folders you own can be used. Task text, tool inputs and results are not logged.
 - **Hide targets.** Turn on _Hide targets_ (panel → Settings, or the menu bar) before sharing your
   screen: bubbles show only the tool name and every target reads `hidden`.
 
@@ -142,11 +158,33 @@ the `settings.json.pixel-office-backup-*` files.
 - **Sessions list.** In the panel, sessions are ordered waiting (longest first) → active → quiet;
   a row selects that session's lead character. Sessions with no events for 15 minutes count as
   quiet and their characters are drawn faded.
+- **Settings.** The View menu and the menu bar also hold Ambient life, Day/night, Record Sessions
+  and Delete All Recordings….
 - **Always on top / Compact window.** From the View menu or the menu bar. Compact window
   (`Cmd+Shift+C`) shrinks the window to just the office and restores it on the second press.
   Position, size and both options survive a restart.
 - **Hook silence marker.** If installed hooks have sent nothing for 10 minutes while sessions are
   open, the status bar shows `no hook events for 12m`.
+- **Office life.** Agents that have finished their turn take a break after a short while: coffee
+  in the lounge corner, a walk, a chat with another resting agent. Any new event sends them back
+  to their desk. Light follows your local time of day (dawn, day, dusk, night), with typing
+  particles and monitor glow at busy desks. Ambient life pauses while macOS _Reduce motion_ is on;
+  both it and Day/night can be switched off.
+- **10x whiteboard.** For projects that use the [10x-Team](#how-it-was-built) workflow, a
+  whiteboard on the wall shows one row per project with a live session: epic, phase and story.
+  Click it for the project's story board. Subagents whose type is a 10x role (sde, dba,
+  qa-engineer, e2e-tester, security-engineer, sre) wear a coloured badge (SDE, DBA, QA, E2E, SEC,
+  SRE).
+- **Command Center.** In the panel, _Run a task_: pick a recent project (or choose a folder), type
+  a task and press Run (`Cmd+Enter`). The run's agents appear in the office with a `▶` cue. When
+  it needs approval, an Allow / Deny card shows the tool and a short preview of its input. Stop
+  ends the run and its child processes. At most 2 runs at a time; a run quiet for 30 minutes is
+  flagged, never killed.
+- **History and replay.** _History_ in the panel lists sessions from the last 7 days with project,
+  start time, duration, agents and approval waits. Pick one to replay it in the office: a
+  `REPLAY` bar with play/pause, 1× / 4× / 16× and a timeline you can drag. Live events keep being
+  recorded meanwhile; if a live session starts waiting for approval, the bar says
+  `Live: approval waiting` and one click takes you back to live.
 - **Closing the window** keeps the app in the menu bar, still receiving events. Quit with `Cmd+Q`
   or the menu bar's Quit Pixel Office.
 
@@ -174,23 +212,25 @@ npm test               # unit tests (Vitest)
 npm run lint           # ESLint
 npm run typecheck      # TypeScript (main, renderer, tests)
 npm run format:check   # Prettier
-npm run test:e2e       # build, then all E2E tests (parallel phase → @serial phase → @perf phase)
+npm run test:e2e       # build, then all E2E tests (parallel → @serial → @perf)
 npm run test:e2e:fast  # build, then the parallel and @serial phases (no @perf)
 npm run package        # unsigned .app / .dmg in dist/
 npm run test:package   # package, then test the packaged app
 ```
 
-Layout: `src/main/` (Electron main: event server, hooks installer, state store), `src/preload/`,
+Layout: `src/main/` (Electron main: event server, hooks installer, state store; `tenx/` 10x
+reader, `runs/` Command Center, `replay/` recorder and player), `src/preload/`,
 `src/renderer/` (`engine/` Canvas 2D office, `ui/` React panels), `src/shared/`, `tests/unit/`
 and `tests/fixtures/` (recorded hook events), `e2e/` (Playwright + Electron).
 
 **E2E tests** launch the built app. Each launch gets its own temporary data folder (so its own
 token, socket, logs and Claude settings file) and a free port; tests never touch your real
-`~/.claude/settings.json`. They run in two Playwright projects:
+`~/.claude/settings.json`. They run in three Playwright projects:
 
 | Phase | Tests | Workers |
 | --- | --- | --- |
 | `parallel` | everything not tagged `@perf`, split by spec file | `PW_WORKERS` (default 4) |
+| `serial` | tests tagged `@serial` (long pointer drags) after `parallel` | 1 |
 | `perf` | tests tagged `@perf` (CPU, fps, frame time, latency, real focus/hide) after `parallel` | 1 |
 
 - Run only the perf phase after a build: `npx playwright test --project=perf --no-deps`.

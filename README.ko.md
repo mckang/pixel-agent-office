@@ -15,21 +15,23 @@ Pixel Office는 이 Mac에서 돌고 있는 Claude Code 세션을 코드로 그�
 기다리면 손을 듭니다. 메뉴 막대 아이콘과 (선택) 알림이 기다리는 세션을 알려 주므로 터미널을
 오가지 않고 한눈에 확인할 수 있습니다.
 
-![데모 모드의 Pixel Office: 프로젝트 책상 여섯 개, 도구 말풍선이 뜬 캐릭터들, 승인 대기 하나](docs/screenshot.png)
+![데모 모드의 Pixel Office: 저녁 조명 속 프로젝트 책상 여섯 개, 도구 말풍선이 뜬 캐릭터들, 승인 대기 하나](docs/screenshot.png)
 
-_가상의 프로젝트로 돌린 데모 모드입니다. 주황색 `? approve Bash` 말풍선과 `1 waiting` 표시가
-도구 승인을 기다리는 세션입니다._
+_가상의 프로젝트로 돌린 저녁 시간대 데모 모드입니다. 주황색 `? approve Bash` 말풍선, 색이 바뀐
+`ml-pipeline` 책상, `1 waiting` 표시가 도구 승인을 기다리는 세션입니다._
 
 이벤트는 앱 안에서 설치하는 Claude Code [hook](https://code.claude.com/docs/en/hooks)에서 옵니다.
 모든 데이터는 이 컴퓨터 안에만 머뭅니다.
 
 ## 상태와 요구 사항
 
-- 버전 0.4.x. 개인 프로젝트를 있는 그대로 공개합니다. 미리 빌드했거나 서명한 배포본은 없고,
+- 버전 0.8.x. 개인 프로젝트를 있는 그대로 공개합니다. 미리 빌드했거나 서명한 배포본은 없고,
   소스에서 직접 빌드합니다.
 - macOS. Apple Silicon(arm64)에서 확인했고 Intel은 확인하지 않았습니다.
 - Node.js ≥ 22.12, npm
 - hook을 지원하는 Claude Code
+- Command Center를 쓸 때만: `claude` CLI 2.1.302 이상. 로그인 셸의 `PATH`나 `~/.local/bin`,
+  `/opt/homebrew/bin`, `/usr/local/bin`에서 찾습니다.
 
 ## 소스에서 빌드하고 실행하기
 
@@ -57,14 +59,17 @@ Gatekeeper가 막으면 앱을 오른쪽 클릭 → 열기, 또는 시스템 설
 
 ## 이 컴퓨터에서 바뀌는 것
 
-| 무엇                             | 위치                                                 | 비고                                                               |
-| -------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------ |
-| Claude Code hook (확인했을 때만) | `~/.claude/settings.json`                            | 아래 참고                                                          |
-| 위 파일의 백업                   | `~/.claude/settings.json.pixel-office-backup-<시각>` | 소유자 전용(0600), 최신 3개만 유지                                 |
-| 데이터 폴더(userData)            | `~/Library/Application Support/Pixel Office/`        | `token`, `pixel.sock`, `preferences.json`, Electron 자체 캐시 파일 |
-| 로그                             | `~/Library/Logs/Pixel Office/main.log`               | 1 MB에서 교체, 2개 유지, 0600                                      |
-| 로컬 이벤트 서버                 | `127.0.0.1:47821`(TCP), `<userData>/pixel.sock`      | 앱이 실행 중일 때만                                                |
-| macOS 알림                       | 시스템 설정 → 알림                                   | 처음 쓸 때 macOS가 권한을 물음                                     |
+| 무엇                             | 위치                                                 | 비고                                                                    |
+| -------------------------------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
+| Claude Code hook (확인했을 때만) | `~/.claude/settings.json`                            | 아래 참고                                                               |
+| 위 파일의 백업                   | `~/.claude/settings.json.pixel-office-backup-<시각>` | 소유자 전용(0600), 최신 3개만 유지                                      |
+| 데이터 폴더(userData)            | `~/Library/Application Support/Pixel Office/`        | `token`, `pixel.sock`, `preferences.json`, Electron 자체 캐시 파일      |
+| 세션 녹화                        | `<userData>/recordings/`                             | 하루 한 파일(0600, 폴더 0700), 7일·전체 64 MB까지, Record Sessions로 끔 |
+| 로그                             | `~/Library/Logs/Pixel Office/main.log`               | 1 MB에서 교체, 2개 유지, 0600                                           |
+| 로컬 이벤트 서버                 | `127.0.0.1:47821`(TCP), `<userData>/pixel.sock`      | 앱이 실행 중일 때만                                                     |
+| macOS 알림                       | 시스템 설정 → 알림                                   | 처음 쓸 때 macOS가 권한을 물음                                          |
+| 10x 프로젝트 파일                | `<프로젝트>/.10x/state.json`, `status.md`            | 읽기만 하고 쓰지 않음. 세션이 열려 있는 프로젝트만                      |
+| `claude -p` 프로세스             | 고른 프로젝트 폴더                                   | Command Center에서 Run을 눌렀을 때만. Stop과 앱 종료 때 멈춤            |
 
 개발 실행(`npm run dev`)은 `~/Library/Application Support/Pixel Office (dev)/`를 쓰고 로그는
 `<userData>/logs/main.log`에 남깁니다.
@@ -113,8 +118,18 @@ Pixel Office가 실행 중이 아니면 바로 끝납니다.
 - **남기는 것.** 정해진 필드만 메모리에 둡니다: 세션 id, 프로젝트 이름(작업 폴더의 마지막 이름),
   이벤트 종류, 에이전트 종류, 도구 이름, 짧은 표시용 대상(파일의 이름, 명령의 첫 단어 — 비밀이
   들어 있을 수 있으면 `(command)`, URL의 호스트). 프롬프트, 도구 입력과 출력, transcript 경로,
-  검색어는 받는 즉시 버립니다. 디스크에는 설정과 동작 로그만 쓰며, 로그에는 이벤트 내용이
-  들어가지 않습니다.
+  검색어는 받는 즉시 버립니다. 동작 로그에는 이벤트 내용이 들어가지 않습니다.
+- **녹화하는 것.** Record Sessions가 켜져 있으면(기본값) 받은 이벤트를 다시보기용으로 녹화 폴더에도
+  씁니다. 필드는 더 적습니다: 시각, 이벤트 종류, 세션·에이전트 id, 에이전트 종류, 프로젝트 이름,
+  도구 이름, 알림 종류. 대상, 명령, 프롬프트, 경로, Command Center 작업 내용은 녹화하지 않습니다.
+  녹화를 끄거나 모든 녹화를 지우는 것은 View 메뉴나 메뉴 막대에서 합니다.
+- **10x 보드.** 각 세션의 작업 폴더는 그 프로젝트의 `.10x/` 파일을 읽으려고 main 프로세스에만
+  둡니다. 창에는 프로젝트 이름만 전달됩니다.
+- **Command Center.** 작업은 고른 폴더에서 사용자 자신의 `claude -p`로, 사용자의 Claude Code 설정
+  그대로 실행됩니다. 앱은 권한 건너뛰기나 모두 허용 같은 옵션을 넘기지 않습니다. 승인이 필요한
+  도구 호출은 앱에서 Allow / Deny를 기다리고, 5분이 지나거나 실행을 멈추거나 앱이 끝나면
+  거부됩니다. 폴더에서 처음 실행할 때 그 폴더를 신뢰할지 묻고, 내가 소유한 폴더만 쓸 수 있습니다.
+  작업 내용, 도구 입력과 결과는 로그에 남기지 않습니다.
 - **Hide targets.** 화면을 공유하기 전에 _Hide targets_(패널 → Settings 또는 메뉴 막대)를 켜면
   말풍선에는 도구 이름만 나오고 대상은 모두 `hidden`으로 표시됩니다.
 
@@ -138,11 +153,32 @@ Pixel Office가 실행 중이 아니면 바로 끝납니다.
 - **세션 목록.** 패널의 세션은 기다리는 세션(오래 기다린 순) → 활성 → 조용한 세션 순입니다. 행을
   누르면 그 세션의 대표 캐릭터가 선택됩니다. 15분 동안 이벤트가 없으면 조용한 세션이 되고
   캐릭터가 흐리게 그려집니다.
+- **설정.** View 메뉴와 메뉴 막대에는 Ambient life, Day/night, Record Sessions, Delete All
+  Recordings…도 있습니다.
 - **Always on top / Compact window.** View 메뉴나 메뉴 막대에서 켭니다. Compact window
   (`Cmd+Shift+C`)는 창을 사무실만 보이는 크기로 줄이고, 다시 누르면 되돌립니다. 위치, 크기, 두
   설정은 재시작 후에도 유지됩니다.
 - **hook 무응답 표시.** 설치된 hook에서 세션이 열린 채로 10분 넘게 아무 이벤트도 없으면 상태
   막대에 `no hook events for 12m` 같은 표시가 나옵니다.
+- **사무실 생활.** 할 일을 마친 에이전트는 잠시 뒤 쉬러 갑니다. 라운지에서 커피를 마시거나,
+  돌아다니거나, 쉬고 있는 다른 에이전트와 이야기합니다. 새 이벤트가 오면 바로 책상으로
+  돌아갑니다. 조명은 이 컴퓨터의 시각(새벽, 낮, 저녁, 밤)을 따르고, 일하는 책상에는 타이핑 입자와
+  모니터 불빛이 보입니다. macOS의 _동작 줄이기_가 켜져 있으면 사무실 생활은 멈추고, 사무실 생활과
+  Day/night는 각각 끌 수 있습니다.
+- **10x 화이트보드.** [10x-Team](#만든-방법) 워크플로를 쓰는 프로젝트는 벽의 화이트보드에 세션이
+  열려 있는 프로젝트마다 한 줄씩 에픽, 단계, 스토리가 나옵니다. 누르면 그 프로젝트의 스토리 보드가
+  보입니다. 서브에이전트 종류가 10x 역할(sde, dba, qa-engineer, e2e-tester, security-engineer,
+  sre)이면 색 배지(SDE, DBA, QA, E2E, SEC, SRE)가 붙습니다.
+- **Command Center.** 패널의 _Run a task_에서 최근 프로젝트를 고르고(또는 폴더를 직접 고르고)
+  작업을 적은 뒤 Run(`Cmd+Enter`)을 누릅니다. 실행의 에이전트는 `▶` 표시와 함께 사무실에
+  나타납니다. 승인이 필요하면 도구와 입력 일부를 보여 주는 Allow / Deny 카드가 뜹니다. Stop은
+  실행과 그 자식 프로세스를 끝냅니다. 동시에 2개까지 실행할 수 있고, 30분 동안 출력이 없는 실행은
+  표시만 하고 끝내지는 않습니다.
+- **History와 다시보기.** 패널의 _History_에는 최근 7일의 세션이 프로젝트, 시작 시각, 걸린 시간,
+  에이전트 수, 승인 대기 횟수와 함께 나옵니다. 하나를 고르면 사무실에서 다시 재생됩니다. 아래쪽
+  `REPLAY` 막대에서 재생/일시정지, 1× / 4× / 16× 속도, 끌어서 옮기는 타임라인을 씁니다. 그동안에도
+  실시간 이벤트는 계속 녹화되고, 실시간 세션이 승인을 기다리기 시작하면 막대에
+  `Live: approval waiting`이 나타나 한 번 누르면 실시간 화면으로 돌아갑니다.
 - **창 닫기.** 창을 닫아도 앱은 메뉴 막대에서 계속 이벤트를 받습니다. 완전히 끝내려면 `Cmd+Q`나
   메뉴 막대의 Quit Pixel Office를 쓰세요.
 
@@ -170,23 +206,25 @@ npm test               # 단위 테스트 (Vitest)
 npm run lint           # ESLint
 npm run typecheck      # TypeScript (main, renderer, tests)
 npm run format:check   # Prettier
-npm run test:e2e       # 빌드 후 전체 E2E (병렬 단계 → @perf 단계)
-npm run test:e2e:fast  # 빌드 후 병렬 단계만
+npm run test:e2e       # 빌드 후 전체 E2E (병렬 → @serial → @perf)
+npm run test:e2e:fast  # 빌드 후 병렬과 @serial 단계 (@perf 제외)
 npm run package        # 서명 없는 .app / .dmg → dist/
 npm run test:package   # 패키징 후 패키지된 앱 테스트
 ```
 
-구조: `src/main/`(Electron main: 이벤트 서버, hook 설치기, 상태 저장소), `src/preload/`,
+구조: `src/main/`(Electron main: 이벤트 서버, hook 설치기, 상태 저장소, `tenx/` 10x 읽기,
+`runs/` Command Center, `replay/` 녹화와 재생), `src/preload/`,
 `src/renderer/`(`engine/` Canvas 2D 사무실, `ui/` React 패널), `src/shared/`, `tests/unit/`와
 `tests/fixtures/`(기록한 hook 이벤트), `e2e/`(Playwright + Electron).
 
 **E2E 테스트**는 빌드된 앱을 띄웁니다. 앱을 띄울 때마다 임시 데이터 폴더(따라서 토큰, 소켓, 로그,
 Claude 설정 파일도 따로)와 빈 포트를 쓰므로 실제 `~/.claude/settings.json`은 건드리지 않습니다.
-Playwright project 두 개로 나뉩니다.
+Playwright project 세 개로 나뉩니다.
 
 | 단계       | 대상                                                                                      | worker                |
 | ---------- | ----------------------------------------------------------------------------------------- | --------------------- |
 | `parallel` | `@perf` 태그가 없는 테스트, spec 파일 단위로 분배                                         | `PW_WORKERS` (기본 4) |
+| `serial`   | `@serial` 태그 테스트(긴 포인터 드래그). `parallel` 다음에 실행                           | 1                     |
 | `perf`     | `@perf` 태그 테스트(CPU, fps, 프레임 시간, 지연, 실제 focus/hide). `parallel` 다음에 실행 | 1                     |
 
 - 빌드한 뒤 perf 단계만: `npx playwright test --project=perf --no-deps`
